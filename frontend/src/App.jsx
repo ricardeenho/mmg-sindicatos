@@ -3,6 +3,7 @@ import Importar from "./Importar.jsx";
 import Requisicao, { Requisicoes } from "./Requisicao.jsx";
 import Escalas from "./Escalas.jsx";
 import RodizioUnidade from "./RodizioUnidade.jsx";
+import Cumprimento from "./Cumprimento.jsx";
 import Convocacao from "./Convocacao.jsx";
 import { AssinarRequisicao, ValidarAssinatura } from "./Assinaturas.jsx";
 import Validacoes from "./Validacoes.jsx";
@@ -2167,6 +2168,8 @@ function IconeMenu({ nome, className = "w-[18px] h-[18px]" }) {
       return <svg {...p}><path d="M4 8h13l-3-3M20 16H7l3 3"/><circle cx="4" cy="16" r="1.4"/><circle cx="20" cy="8" r="1.4"/></svg>;
     case "escalas":
       return <svg {...p}><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M8 14h.01M12 14h.01M16 14h.01M8 18h.01M12 18h.01"/></svg>;
+    case "cumprimento":
+      return <svg {...p}><path d="M9 4h6l1 2h3v15H5V6h3z"/><path d="m9 13 2 2 4-4"/></svg>;
     case "fila":
       return <svg {...p}><path d="M5 7h14M5 12h14M5 17h9"/><circle cx="3" cy="7" r=".5" fill="currentColor"/><circle cx="3" cy="12" r=".5" fill="currentColor"/><circle cx="3" cy="17" r=".5" fill="currentColor"/></svg>;
     case "tomadora":
@@ -2207,7 +2210,7 @@ function Painel({ token, sair }) {
   const [erro, setErro] = useState("");
   const [aba, setAba] = useState(() => {
     const salva = localStorage.getItem("mmg_ultima_aba");
-    const validas = ["painel","rodizio","requisicoes","escalas","fila","tomadora","atividades","safra","criterios","locais","safristas","cadastro","validacoes","importar","usuarios"];
+    const validas = ["painel","rodizio","requisicoes","escalas","cumprimento","fila","tomadora","atividades","safra","criterios","locais","safristas","cadastro","validacoes","importar","usuarios"];
     return validas.includes(salva) ? salva : "painel";
   });
   const [senhaAberta, setSenhaAberta] = useState(false);
@@ -2343,6 +2346,7 @@ function Painel({ token, sair }) {
         ["rodizio", "Rodízio por Unidade", "rodizio"],
         ["requisicoes", "Requisições", "requisicoes"],
         ["escalas", "Escalas", "escalas"],
+        ["cumprimento", "Cumprimento", "cumprimento"],
         ["fila", "Fila de rodízio", "fila"],
         ["tomadora", "Tomadoras", "tomadora"],
         ["atividades", "Atividades", "atividades"],
@@ -2709,6 +2713,7 @@ function Painel({ token, sair }) {
         {aba === "rodizio" && (
           <RodizioUnidade token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar} />
         )}
+        {aba === "cumprimento" && <Cumprimento token={token} pedir={pedir} />}
         {aba === "escalas" && (
           <Escalas token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar} />
         )}

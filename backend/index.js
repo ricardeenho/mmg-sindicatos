@@ -48,6 +48,7 @@ app.use('/escalas', require('./routes/escalas'));
 app.use('/convocacoes', require('./routes/convocacoes'));
 app.use('/profissional', require('./routes/profissional'));
 app.use('/rodizio', require('./routes/rodizio'));
+app.use('/cumprimento', require('./routes/cumprimento'));
 
 app.use((err, req, res, next) => {
   console.error(err);
