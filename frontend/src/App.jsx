@@ -4,6 +4,7 @@ import Requisicao, { Requisicoes } from "./Requisicao.jsx";
 import Escalas from "./Escalas.jsx";
 import RodizioUnidade from "./RodizioUnidade.jsx";
 import Cumprimento from "./Cumprimento.jsx";
+import InstalarApp from "./InstalarApp.jsx";
 import Convocacao from "./Convocacao.jsx";
 import { AssinarRequisicao, ValidarAssinatura } from "./Assinaturas.jsx";
 import Validacoes from "./Validacoes.jsx";
@@ -2526,6 +2527,7 @@ function Painel({ token, sair }) {
               <span className={`${sidebarRecolhida ? "lg:hidden" : ""} text-[11.5px] font-medium`}>Busca global</span>
               <span className={`${sidebarRecolhida ? "lg:hidden" : ""} ml-auto text-[9px] text-slate-600`}>Ctrl K</span>
             </button>
+            <InstalarApp recolhida={sidebarRecolhida} />
             <div className={`${sidebarRecolhida ? "lg:hidden" : ""} px-2 pt-2 mt-1 border-t border-slate-900`}>
               <p className="text-[10.5px] text-slate-300 truncate">{eu.nome || eu.usuario}</p>
               <p className="text-[9.5px] text-slate-600 mt-0.5">
