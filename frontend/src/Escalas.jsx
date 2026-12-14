@@ -1,5 +1,6 @@
 import { useState, useEffect, useMemo } from "react";
 import { BlocoConvocacoes } from "./Convocacao.jsx";
+import { textoQuadro } from "./Requisicao.jsx";
 
 /* 16/09/2026 — ESCALA POR QUINZENA E NATUREZA.
    O rascunho nasce de uma quinzena (pelo corte dos Critérios) e tem
@@ -89,7 +90,7 @@ const SeloNatureza = ({ natureza }) => {
 };
 
 /* ================================================================== */
-export default function Escalas({ token, podeEditar, pedir, gravar }) {
+export default function Escalas({ token, podeEditar, ehAdmin, pedir, gravar }) {
   const [lista, setLista] = useState(null);
   /* quem vem da aba Requisições ("Atender com escala adicional") já cai no rascunho */
   const [aberta, setAberta] = useState(() => {
@@ -109,7 +110,7 @@ export default function Escalas({ token, podeEditar, pedir, gravar }) {
 
   if (aberta) {
     return (
-      <Detalhe token={token} id={aberta} podeEditar={podeEditar}
+      <Detalhe token={token} id={aberta} podeEditar={podeEditar} ehAdmin={ehAdmin}
         pedir={pedir} gravar={gravar}
         aoVoltar={() => { setAberta(null); carregarLista(); }} />
     );
@@ -351,7 +352,7 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
 }
 
 /* ================================================================== */
-function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
+function Detalhe({ token, id, podeEditar, ehAdmin, pedir, gravar, aoVoltar }) {
   const [e, setE] = useState(null);
   const [erro, setErro] = useState("");
   const [candidatos, setCandidatos] = useState(null);
@@ -548,6 +549,18 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
                 {(pedido.funcoes || []).length > 0 && (
                   <p className="text-[11.5px] text-slate-700 mt-0.5">
                     {pedido.funcoes.map((f) => `${f.quantidade} × ${f.nome}`).join(" · ")}
+                  </p>
+                )}
+                {pedido.quadro && (
+                  <p className="text-[12px] text-slate-800 mt-1.5">
+                    <span className="text-slate-500">Quadro da unidade a partir de {diaMes(pedido.previsao_inicio)}:</span>{" "}
+                    <b>{textoQuadro(pedido.quadro)}</b>
+                  </p>
+                )}
+                {pedido.adicional && pedido.encerramento && (
+                  <p className="text-[11.5px] text-slate-500 mt-0.5">
+                    Período apurado {diaMes(pedido.quinzena_inicio)} a {dataBR(pedido.quinzena_fim)} · encerramento da requisição{" "}
+                    <b className="text-slate-700">{dataBR(pedido.encerramento)}</b>
                   </p>
                 )}
               </div>
@@ -961,7 +974,20 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
       {!inicial && !(adicional && pedido) && blocoRequisicoes}
 
       {/* ---------- publicar ---------- */}
-      {rascunho && podeEditar && (
+      {rascunho && podeEditar && !adicional && !ehAdmin && (
+        <div className="bg-white rounded-xl border border-slate-200 p-4">
+          <p className="text-[13px] font-medium">Publicação com o administrador</p>
+          <p className="text-[12px] text-slate-600 mt-1 leading-relaxed">
+            Esta escala só o administrador publica. Deixe o rascunho pronto e avise-o. A escala
+            adicional (reforço no meio da quinzena) você mesmo publica.
+          </p>
+          <button onClick={descartar}
+            className="mt-3 border border-slate-300 rounded-lg px-4 py-2 text-[13px] text-slate-600">
+            Descartar rascunho
+          </button>
+        </div>
+      )}
+      {rascunho && podeEditar && (adicional || ehAdmin) && (
         <div className="bg-slate-900 text-white rounded-xl p-4">
           {!confirmar ? (
             <>
@@ -1137,6 +1163,13 @@ function DocumentoImpresso({ e, titulo }) {
               <b>Requisição:</b> REQ {e.pedido.protocolo}, de {horaBR(e.pedido.criado_em)}, por {e.pedido.solicitante_nome} —{" "}
               {e.pedido.quantidade} {e.pedido.quantidade === 1 ? "trabalhador" : "trabalhadores"}{e.pedido.adicional ? " a mais" : ""} para {e.pedido.unidade_codigo} {e.pedido.unidade_nome}
               {e.pedido.assinada ? " · assinada pelo gerente da unidade" : ""}.
+            </p>
+          )}
+          {e.pedido?.quadro && (
+            <p className="mt-0.5">
+              <b>Quadro da unidade a partir de {dataBR(e.pedido.previsao_inicio)}:</b> {textoQuadro(e.pedido.quadro)}.
+              {e.pedido.adicional && e.pedido.encerramento
+                ? ` Período apurado: ${dataBR(e.pedido.quinzena_inicio)} a ${dataBR(e.pedido.quinzena_fim)}. Encerramento da requisição: ${dataBR(e.pedido.encerramento)}.` : ""}
             </p>
           )}
         </div>

@@ -2,6 +2,7 @@
 const { consulta } = require('../db');
 const { autenticar, autorizar } = require('../middlewares/auth');
 const { registrarEvento, ipReq, navegadorReq, atorReq } = require('../lib/auditoria');
+const { sqlQuadro, montarQuadro } = require('../lib/quadro');
 
 const router = express.Router();
 
@@ -232,6 +233,18 @@ router.post('/publico/:token', async (req, res, next) => {
       }
       inicioTxt = b.previsao_inicio; fimTxt = b.previsao_fim;
       if (fimTxt < inicioTxt) return res.status(400).json({ error: 'O fim vem antes do inicio' });
+      /* o reforco fecha como os outros pedidos: fica dentro de UM periodo apurado
+         (a quinzena) e se encerra na data de encerramento dela (22 / 7). */
+      if (adicional) {
+        const { rows: [qa] } = await consulta(
+          'select * from calc_quinzena($1::date, $2)', [inicioTxt, l.sindicato_id]);
+        if (qa && fimTxt > soData(qa.quinzena_fim)) {
+          const f = soData(qa.quinzena_fim);
+          return res.status(400).json({
+            error: `O reforco vai ate o fim da quinzena (${f.slice(8, 10)}/${f.slice(5, 7)}). Para os dias seguintes, o pedido entra na requisicao da proxima quinzena.`,
+          });
+        }
+      }
     }
 
     const inicio = new Date(inicioTxt + 'T12:00:00');
@@ -287,9 +300,10 @@ router.post('/publico/:token', async (req, res, next) => {
     await consulta('update links_publicos set ultimo_uso_em = now() where id = $1', [l.id]);
 
     const { rows: [v] } = await consulta(`
-      select quantidade, dias_antecedencia, urgente, tipo, quinzena_numero, quinzena_inicio,
-             quinzena_fim, corte, encerramento, fora_do_prazo, aditivo, funcoes
-        from v_requisicoes where id = $1`, [r.id]);
+      select r.quantidade, r.dias_antecedencia, r.urgente, r.tipo, r.quinzena_numero, r.quinzena_inicio,
+             r.quinzena_fim, r.corte, r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes,
+             rq.adicional, ${sqlQuadro('rq')}
+        from v_requisicoes r join requisicoes rq on rq.id = r.id where r.id = $1`, [r.id]);
 
     await registrarEvento({
       tipo: 'requisicao_criada',
@@ -314,7 +328,7 @@ router.post('/publico/:token', async (req, res, next) => {
       chaveUnica: `requisicao_criada:${r.id}`,
     });
 
-    res.status(201).json({ protocolo: protocolo(r.id), ...v, adicional });
+    res.status(201).json({ protocolo: protocolo(r.id), ...v, adicional, quadro: montarQuadro(v) });
   } catch (e) { next(e); }
 });
 
@@ -392,7 +406,7 @@ router.get('/', autenticar, async (req, res, next) => {
              r.local_nome, r.local_cidade, r.atividades_de_risco,
              r.tipo, r.quinzena_numero, r.quinzena_inicio, r.quinzena_fim, r.corte,
              r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes,
-             rq.adicional, rq.motivo_adicional,
+             rq.adicional, rq.motivo_adicional, ${sqlQuadro('rq')},
              coalesce((
                select json_agg(json_build_object(
                  'id', ea.id, 'numero', ea.numero, 'ano', ea.ano, 'status', ea.status,
@@ -438,6 +452,7 @@ router.get('/', autenticar, async (req, res, next) => {
                 r.quinzena_inicio, r.previsao_inicio, r.criado_em desc
        limit 500
     `, params);
+    for (const linha of rows) linha.quadro = montarQuadro(linha);
     res.json(rows);
   } catch (e) { next(e); }
 });

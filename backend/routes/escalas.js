@@ -2,6 +2,8 @@ const express = require('express');
 const { consulta } = require('../db');
 const { autenticar, autorizar } = require('../middlewares/auth');
 
+const { sqlQuadro, montarQuadro } = require('../lib/quadro');
+
 const router = express.Router();
 router.use(autenticar);
 
@@ -63,7 +65,8 @@ async function pedidoDaEscala(requisicaoId) {
     select r.id, r.unidade_id, r.unidade_codigo, r.unidade_nome, r.local_nome, r.local_cidade,
            r.quantidade, r.funcoes, r.previsao_inicio, r.previsao_fim, r.status,
            r.solicitante_nome, r.criado_em, r.turno, r.hora_inicio, r.hora_fim,
-           rq.adicional, rq.motivo_adicional,
+           rq.adicional, rq.motivo_adicional, r.encerramento, r.quinzena_numero,
+           r.quinzena_inicio, r.quinzena_fim, ${sqlQuadro('rq')},
            un.local_id as unidade_local_id, un.setor as unidade_setor,
            exists (select 1 from requisicao_assinaturas a
                     where a.requisicao_id = r.id and a.status = 'assinada') as assinada
@@ -72,7 +75,7 @@ async function pedidoDaEscala(requisicaoId) {
       left join unidades un on un.id = r.unidade_id
      where r.id = $1
   `, [requisicaoId]);
-  return r ? { ...r, protocolo: protocolo(r.id) } : null;
+  return r ? { ...r, protocolo: protocolo(r.id), quadro: montarQuadro(r) } : null;
 }
 const quem = (req) => req.usuario.nome || req.usuario.usuario;
 
@@ -705,6 +708,14 @@ router.post('/:id/publicar', podeEscrever, async (req, res, next) => {
     if (!e) return res.status(404).json({ error: 'Escala nao encontrada' });
     if (e.status !== 'rascunho') {
       return res.status(409).json({ error: 'So rascunho pode ser publicado' });
+    }
+    /* 14/12/2026 — a escala comum (rodizio, inicial) so o administrador publica,
+       como ja e na escala da quinzena. A adicional o Gestor MMG publica: e para
+       amanha, e nao pode depender de uma pessoa so. */
+    if (e.natureza !== 'aditivo' && req.usuario.perfil !== 'admin') {
+      return res.status(403).json({
+        error: 'So o administrador publica esta escala. O Gestor MMG publica a escala adicional.',
+      });
     }
 
     const { rows: [c] } = await consulta(

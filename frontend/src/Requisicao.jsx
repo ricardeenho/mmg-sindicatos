@@ -50,6 +50,16 @@ const diaMes = (d) => dataBR(d).slice(0, 5);
 const rotuloQuinzena = (q) =>
   q ? `${q.quinzena_numero === 1 || q.numero === 1 ? "1ª" : "2ª"} quinzena · ${diaMes(q.quinzena_inicio)} a ${dataBR(q.quinzena_fim)}` : "";
 
+/* 14/12/2026 — o quadro que passa a valer na unidade depois do pedido adicional:
+   pedido vigente (ou quem já está escalado) + reforços anteriores + este reforço. */
+export const textoQuadro = (q) => {
+  if (!q) return "";
+  const partes = [`${q.base} ${q.origem_base === "pedido" ? "do pedido da quinzena" : q.base === 1 ? "já escalada" : "já escaladas"}`];
+  if (q.reforcos_anteriores > 0) partes.push(`${q.reforcos_anteriores} de reforço anterior`);
+  partes.push(`${q.reforco} deste reforço`);
+  return `${q.total} ${q.total === 1 ? "pessoa" : "pessoas"} (${partes.join(" + ")})`;
+};
+
 const protocoloPainel = (r) => {
   const ano = r?.criado_em ? new Date(r.criado_em).getFullYear() : new Date().getFullYear();
   return `REQ-${ano}-${String(r?.id || "").replace(/-/g, "").slice(0, 8).toUpperCase()}`;
@@ -228,7 +238,9 @@ export default function Requisicao({ token, unidadeParam }) {
     setDetalhado(false); setErro("");
   }
 
-  const datasOk = modo === "quinzena" ? !!quinzena : (inicio && fim && fim >= inicio);
+  /* o reforço fica dentro de um período apurado: não atravessa a quinzena */
+  const passaDaQuinzena = adicional && !!fimDaQuinzena && !!fim && fim > fimDaQuinzena;
+  const datasOk = modo === "quinzena" ? !!quinzena : (inicio && fim && fim >= inicio && !passaDaQuinzena);
   const motivoOk = !adicional || motivoAd.trim().length >= 5;
   const podeEnviar = unidade && total >= 1 && datasOk && motivoOk && nome.trim().length >= 3;
 
@@ -274,7 +286,11 @@ export default function Requisicao({ token, unidadeParam }) {
             {recibo.adicional ? (
               <>
                 <p><span className="text-slate-500">Reforço</span> · {inicio === fim ? dataBR(inicio) : `${dataBR(inicio)} a ${dataBR(fim)}`}</p>
+                {recibo.quadro && (
+                  <p><span className="text-slate-500">Quadro da unidade a partir de {diaMes(inicio)}</span> · {textoQuadro(recibo.quadro)}</p>
+                )}
                 <p><span className="text-slate-500">Motivo</span> · {motivoAd.trim()}</p>
+                <p><span className="text-slate-500">Período apurado</span> · {rotuloQuinzena(recibo)}</p>
               </>
             ) : recibo.tipo === "avulsa" ? (
               <p><span className="text-slate-500">Período</span> · {dataBR(inicio)} a {dataBR(fim)} · entra na escala da {rotuloQuinzena(recibo)}</p>
@@ -457,8 +473,21 @@ export default function Requisicao({ token, unidadeParam }) {
                     </button>
                   )}
                 </div>
-                <input type="date" value={fim} min={inicio || hoje()} onChange={(e) => setFim(e.target.value)}
+                <input type="date" value={fim} min={inicio || hoje()} max={fimDaQuinzena || undefined}
+                  onChange={(e) => setFim(e.target.value)}
                   className="w-full border border-slate-300 rounded-xl px-3 py-3 text-[15px]" />
+                {passaDaQuinzena && (
+                  <p className="text-[11.5px] text-amber-700 mt-1">
+                    O reforço vai até o fim da quinzena ({diaMes(fimDaQuinzena)}). Para os dias seguintes,
+                    o pedido entra na requisição da próxima quinzena.
+                  </p>
+                )}
+                {quinzenaDoAvulso && !passaDaQuinzena && (
+                  <p className="text-[11.5px] text-slate-600 mt-1.5 leading-relaxed">
+                    Período apurado: {rotuloQuinzena(quinzenaDoAvulso)}.
+                    {quinzenaDoAvulso.encerramento && <> Encerramento da requisição: <b>{dataBR(quinzenaDoAvulso.encerramento)}</b>, como os demais pedidos da quinzena.</>}
+                  </p>
+                )}
               </div>
               <div>
                 <p className="text-[11px] text-slate-500 mb-1">Por que precisa do reforço?</p>
@@ -1041,7 +1070,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     {r.local_cidade || "—"}
                     {r.adicional
                       ? ` · reforço ${String(r.previsao_inicio).slice(0, 10) === String(r.previsao_fim).slice(0, 10)
-                          ? `em ${dataBR(r.previsao_inicio)}` : `de ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}`
+                          ? `em ${dataBR(r.previsao_inicio)}` : `de ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}${r.quinzena_inicio ? ` · período apurado ${rotuloQuinzena(r)}` : ""}`
                       : <>
                           {r.quinzena_inicio && ` · ${rotuloQuinzena(r)}`}
                           {r.tipo === "avulsa" && ` · ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}
@@ -1065,6 +1094,12 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     <p className="text-[11.5px] text-slate-600 mt-1">
                       {(r.atividades_nomes || r.atividades).join(", ")}
                       {r.atividades_de_risco > 0 && <span className="text-amber-700"> · exige NR em dia</span>}
+                    </p>
+                  )}
+                  {r.adicional && r.quadro && (
+                    <p className="text-[12px] text-slate-800 mt-1.5">
+                      <span className="text-slate-500">Quadro da unidade a partir de {diaMes(r.previsao_inicio)}:</span>{" "}
+                      <b>{textoQuadro(r.quadro)}</b>
                     </p>
                   )}
                   {r.adicional && r.motivo_adicional && (

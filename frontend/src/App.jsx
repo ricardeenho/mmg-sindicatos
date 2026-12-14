@@ -2718,7 +2718,7 @@ function Painel({ token, sair }) {
         )}
         {aba === "cumprimento" && <Cumprimento token={token} pedir={pedir} />}
         {aba === "escalas" && (
-          <Escalas token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar} />
+          <Escalas token={token} podeEditar={podeEditar} ehAdmin={eu.perfil === "admin"} pedir={pedir} gravar={gravar} />
         )}
         {aba === "safra" && <Safra token={token} aoAtualizar={carregar} podeEditar={podeEditar} />}
         {aba === "tomadora" && <Tomadora token={token} locais={locais} empresas={empresas} inicial={alvoTomadora} aoAbrirFicha={setFicha} />}
