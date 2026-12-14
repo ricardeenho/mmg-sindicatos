@@ -17,6 +17,14 @@ const dataBR = (d) => {
 const diaMes = (d) => dataBR(d).slice(0, 5);
 const horaBR = (d) => (d ? new Date(d).toLocaleString("pt-BR") : "");
 const iso = (d) => d.toISOString().slice(0, 10);
+/* o dia de HOJE aqui, não em UTC (que vira o dia às 21h de Brasília) */
+const hojeLocal = () => {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const periodoBR = (a, b) =>
+  String(a).slice(0, 10) === String(b).slice(0, 10) ? dataBR(a) : `${dataBR(a)} a ${dataBR(b)}`;
+const numEscala = (numero, ano) => `${String(numero).padStart(3, "0")}/${ano}`;
 
 function proximaSegunda() {
   const d = new Date();
@@ -42,8 +50,9 @@ const NATUREZAS = {
              ajuda: "Quem sai da unidade-base, em blocos de segunda a sexta, na ordem da fila." },
   inicial: { rotulo: "Inicial", cor: "bg-slate-100 text-slate-700",
              ajuda: "Linha de base: quem está ativo em cada unidade com requisição, onde está, a quinzena inteira. Não é rodízio, e o documento diz isso." },
-  aditivo: { rotulo: "Aditivo", cor: "bg-sky-50 text-sky-700",
-             ajuda: "Correção de uma quinzena já publicada — a escala original fica intacta." },
+  /* 14/12/2026 — no banco continua "aditivo"; na tela e no papel é ESCALA ADICIONAL */
+  aditivo: { rotulo: "Adicional", cor: "bg-sky-50 text-sky-700",
+             ajuda: "Reforço ou mudança no meio de uma quinzena já publicada. Só vale para frente, tem motivo, e a escala original fica intacta." },
 };
 
 /* 16/09/2026 — IMPRESSÃO. Os dados do sindicato ficam aqui por
@@ -82,7 +91,14 @@ const SeloNatureza = ({ natureza }) => {
 /* ================================================================== */
 export default function Escalas({ token, podeEditar, pedir, gravar }) {
   const [lista, setLista] = useState(null);
-  const [aberta, setAberta] = useState(null);
+  /* quem vem da aba Requisições ("Atender com escala adicional") já cai no rascunho */
+  const [aberta, setAberta] = useState(() => {
+    try {
+      const v = sessionStorage.getItem("mmg_abrir_escala");
+      if (v) sessionStorage.removeItem("mmg_abrir_escala");
+      return v || null;
+    } catch (_e) { return null; }
+  });
   const [erro, setErro] = useState("");
 
   async function carregarLista() {
@@ -140,6 +156,12 @@ export default function Escalas({ token, podeEditar, pedir, gravar }) {
                     retifica a Escala {String(e.retifica_numero).padStart(3, "0")}/{e.retifica_ano}
                   </p>
                 )}
+                {e.natureza === "aditivo" && (e.complementa_numero || e.motivo) && (
+                  <p className="text-[11px] text-sky-700 mt-0.5">
+                    {e.complementa_numero ? `complementa a Escala ${numEscala(e.complementa_numero, e.complementa_ano)}` : ""}
+                    {e.complementa_numero && e.motivo ? " · " : ""}{e.motivo || ""}
+                  </p>
+                )}
                 {e.retificacoes > 0 && (
                   <p className="text-[11px] text-amber-700 mt-0.5">
                     esta escala foi retificada {e.retificacoes === 1 ? "uma vez" : `${e.retificacoes} vezes`}
@@ -172,8 +194,19 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
   const [inicio, setInicio] = useState(iso(seg));
   const [fim, setFim] = useState(somaDias(iso(seg), 4));
   const [titulo, setTitulo] = useState("");
+  const [motivo, setMotivo] = useState("");
   const [erro, setErro] = useState("");
   const [criando, setCriando] = useState(false);
+  const adicional = natureza === "aditivo";
+
+  function escolherNatureza(k) {
+    setNatureza(k);
+    /* a adicional é de datas livres e começa hoje ou depois */
+    if (k === "aditivo") {
+      const am = somaDias(hojeLocal(), 1);
+      setModo("bloco"); setInicio(am); setFim(am);
+    }
+  }
 
   useEffect(() => {
     if (!aberto) return;
@@ -193,8 +226,8 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
         ? { periodo_inicio: String(quinzena.quinzena_inicio).slice(0, 10),
             periodo_fim: String(quinzena.quinzena_fim).slice(0, 10) }
         : { periodo_inicio: inicio, periodo_fim: fim };
-      const e = await gravar("/escalas", token, { ...corpo, titulo, natureza }, "POST");
-      setAberto(false); setTitulo(""); aoCriar(e);
+      const e = await gravar("/escalas", token, { ...corpo, titulo, natureza, motivo: adicional ? motivo.trim() : undefined }, "POST");
+      setAberto(false); setTitulo(""); setMotivo(""); aoCriar(e);
     } catch (e) { setErro(e.message); } finally { setCriando(false); }
   }
 
@@ -213,7 +246,7 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
         <p className="text-[13px] font-medium mb-2">Qual a natureza?</p>
         <div className="grid sm:grid-cols-3 gap-2">
           {Object.entries(NATUREZAS).map(([k, v]) => (
-            <button key={k} onClick={() => setNatureza(k)}
+            <button key={k} onClick={() => escolherNatureza(k)}
               className={`text-left rounded-lg border p-3 ${
                 natureza === k ? "border-slate-900 bg-slate-900 text-white" : "border-slate-200"}`}>
               <p className="text-[13px] font-medium">{v.rotulo}</p>
@@ -265,8 +298,8 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
           <div className="grid sm:grid-cols-2 gap-2">
             <div>
               <p className="text-[11px] text-slate-500 mb-1">Começa</p>
-              <input type="date" value={inicio}
-                onChange={(e) => { setInicio(e.target.value); setFim(somaDias(e.target.value, 4)); }}
+              <input type="date" value={inicio} min={adicional ? hojeLocal() : undefined}
+                onChange={(e) => { setInicio(e.target.value); setFim(adicional ? e.target.value : somaDias(e.target.value, 4)); }}
                 className="w-full border border-slate-200 rounded-lg px-3 py-2 text-[13px]" />
             </div>
             <div>
@@ -277,6 +310,19 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
           </div>
         )}
       </div>
+
+      {adicional && (
+        <div className="bg-sky-50 border border-sky-200 rounded-xl p-3">
+          <p className="text-[13px] font-medium text-sky-900">Motivo da escala adicional</p>
+          <p className="text-[11px] text-sky-800 mt-0.5 mb-2 leading-relaxed">
+            Fica no documento. Se ela nasce de um pedido da unidade, prefira abrir pela aba Requisições,
+            no botão "Atender com escala adicional": unidade, datas e motivo já vêm prontos.
+          </p>
+          <input value={motivo} onChange={(e) => setMotivo(e.target.value)} maxLength={300}
+            placeholder="Ex.: reforço pedido pela unidade 376; substituição por falta; rodízio no meio da quinzena"
+            className="w-full border border-sky-200 rounded-lg px-3 py-2 text-[13px] bg-white" />
+        </div>
+      )}
 
       <div>
         <p className="text-[11px] text-slate-500 mb-1">Título (opcional)</p>
@@ -290,7 +336,8 @@ function Nova({ token, podeEditar, pedir, gravar, aoCriar }) {
       </p>
       {erro && <p className="text-[12px] text-rose-600">{erro}</p>}
       <div className="flex gap-2">
-        <button onClick={criar} disabled={criando || (modo === "quinzena" && !quinzena)}
+        <button onClick={criar}
+          disabled={criando || (modo === "quinzena" && !quinzena) || (adicional && motivo.trim().length < 5)}
           className="bg-teal-600 text-white rounded-lg px-4 py-2 text-[13px] font-medium disabled:opacity-50">
           {criando ? "Abrindo…" : "Abrir rascunho"}
         </button>
@@ -324,6 +371,16 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
   const [rEmpresa, setREmpresa] = useState("");
   const [rSituacao, setRSituacao] = useState("");
   const [rAberto, setRAberto] = useState(true);
+  const [motivoNovo, setMotivoNovo] = useState("");
+  const [salvandoMotivo, setSalvandoMotivo] = useState(false);
+
+  async function salvarMotivo() {
+    setSalvandoMotivo(true); setErro("");
+    try {
+      await gravar(`/escalas/${id}/motivo`, token, { motivo: motivoNovo.trim() }, "PATCH");
+      setMotivoNovo(""); await carregar();
+    } catch (err) { setErro(err.message); } finally { setSalvandoMotivo(false); }
+  }
 
   async function carregar() {
     try { setE(await pedir(`/escalas/${id}`, token)); }
@@ -430,9 +487,90 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
 
   const rascunho = e.status === "rascunho";
   const inicial = e.natureza === "inicial";
+  const adicional = e.natureza === "aditivo";
+  const pedido = e.pedido || null;
+  const semMotivo = adicional && String(e.motivo || "").trim().length < 5;
+  const diaDeHoje = e.hoje || hojeLocal();
+  const linhasVelhas = adicional && rascunho
+    ? (e.itens || []).filter((i) => String(i.data_inicio).slice(0, 10) < diaDeHoje) : [];
   const titulo = e.numero
-    ? `Escala ${String(e.numero).padStart(3, "0")}/${e.ano}`
-    : "Rascunho";
+    ? `Escala ${adicional ? "adicional " : ""}${String(e.numero).padStart(3, "0")}/${e.ano}`
+    : adicional ? "Rascunho de escala adicional" : "Rascunho";
+
+  /* ---------- escala adicional: de onde ela vem ---------- */
+  const blocoAdicional = adicional && (
+    <div className="bg-white rounded-xl border border-sky-200 overflow-hidden">
+      <div className="bg-sky-50 px-4 py-3 border-b border-sky-100">
+        <p className="text-[13px] font-medium text-sky-900">
+          Escala adicional
+          {e.complementa_numero ? ` · complementa a Escala ${numEscala(e.complementa_numero, e.complementa_ano)}` : ""}
+        </p>
+        <p className="text-[11px] text-sky-800 mt-0.5 leading-relaxed">
+          Só vale para frente: nenhuma linha começa antes do dia da publicação. A escala da quinzena
+          continua intacta; nos dias que esta cobre, vale o que está aqui.
+        </p>
+      </div>
+      <div className="px-4 py-3 space-y-2">
+        {!semMotivo ? (
+          <p className="text-[12.5px] text-slate-700"><span className="text-slate-500">Motivo</span> · {e.motivo}</p>
+        ) : rascunho && podeEditar ? (
+          <div>
+            <p className="text-[12.5px] text-amber-800 font-medium">Falta o motivo — sem ele a escala adicional não publica.</p>
+            <div className="flex gap-2 mt-1.5 flex-wrap">
+              <input value={motivoNovo} onChange={(ev) => setMotivoNovo(ev.target.value)} maxLength={300}
+                placeholder="Ex.: reforço pedido pela unidade; substituição por falta"
+                className="flex-1 min-w-[220px] border border-slate-300 rounded-lg px-3 py-2 text-[13px]" />
+              <button onClick={salvarMotivo} disabled={salvandoMotivo || motivoNovo.trim().length < 5}
+                className="bg-slate-900 text-white rounded-lg px-4 py-2 text-[13px] font-medium disabled:opacity-40">
+                {salvandoMotivo ? "Gravando…" : "Gravar motivo"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="text-[12.5px] text-slate-500">Sem motivo registrado (publicada antes de 14/12/2026).</p>
+        )}
+
+        {pedido && (
+          <div className="rounded-lg bg-slate-50 border border-slate-200 px-3 py-2.5">
+            <div className="flex items-start justify-between gap-3 flex-wrap">
+              <div>
+                <p className="text-[10.5px] uppercase tracking-wide text-slate-500 font-semibold">Pedido que originou</p>
+                <p className="text-[13px] font-semibold mt-0.5">
+                  {pedido.quantidade} {pedido.quantidade === 1 ? "pessoa" : "pessoas"}{pedido.adicional ? " a mais" : ""} · {pedido.unidade_codigo} {pedido.local_nome || pedido.unidade_nome}
+                </p>
+                <p className="text-[11.5px] text-slate-600">
+                  {pedido.unidade_nome}{pedido.local_cidade ? ` · ${pedido.local_cidade}` : ""}
+                </p>
+                <p className="text-[11.5px] text-slate-500 mt-0.5">
+                  REQ {pedido.protocolo} · pedido em {horaBR(pedido.criado_em)} por {pedido.solicitante_nome}
+                  {" · para "}{pedido.previsao_fim ? periodoBR(pedido.previsao_inicio, pedido.previsao_fim) : `${dataBR(pedido.previsao_inicio)} em diante`}
+                </p>
+                {(pedido.funcoes || []).length > 0 && (
+                  <p className="text-[11.5px] text-slate-700 mt-0.5">
+                    {pedido.funcoes.map((f) => `${f.quantidade} × ${f.nome}`).join(" · ")}
+                  </p>
+                )}
+              </div>
+              <div className="text-right">
+                <p className={`text-[20px] font-semibold tabular-nums leading-none ${
+                  (e.itens?.length || 0) >= pedido.quantidade ? "text-emerald-700" : "text-slate-900"}`}>
+                  {e.itens?.length || 0}<span className="text-slate-400 text-[14px]"> / {pedido.quantidade}</span>
+                </p>
+                <p className="text-[10.5px] text-slate-500 mt-1">escalados / pedidos</p>
+              </div>
+            </div>
+            <p className={`text-[11.5px] mt-2 ${pedido.assinada ? "text-emerald-700" : "text-amber-800"}`}>
+              {pedido.assinada
+                ? "Pedido assinado pelo gerente da unidade."
+                : rascunho
+                ? "Pedido ainda sem a assinatura do gerente da unidade. A escala publica assim mesmo, mas peça a assinatura na aba Requisições: é ela que prova que o reforço foi pedido pela tomadora."
+                : "Pedido ainda sem a assinatura do gerente da unidade. Peça na aba Requisições: é ela que prova que o reforço foi pedido pela tomadora."}
+            </p>
+          </div>
+        )}
+      </div>
+    </div>
+  );
   const totalPedido = (e.requisicoes || []).reduce((a, r) => a + (r.quantidade || 0), 0);
   const totalAtivos = (e.requisicoes || []).reduce((a, r) => a + (r.ativos || 0), 0);
   const publicarAte = somaDias(String(e.periodo_inicio).slice(0, 10), -(e.antecedencia_divulgacao ?? 2));
@@ -445,11 +583,11 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
           <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between gap-3 flex-wrap">
             <div>
               <button onClick={() => setRAberto(!rAberto)} className="text-[13px] font-medium text-left">
-                {rAberto ? "▾" : "▸"} Requisições desta quinzena · {(e.requisicoes || []).length}
+                {rAberto ? "▾" : "▸"} {adicional ? "Pedidos abertos neste período" : "Requisições desta quinzena"} · {(e.requisicoes || []).length}
               </button>
               <p className="text-[11px] text-slate-500 mt-0.5">
-                Pedido pelas unidades: {totalPedido} pessoas · ativos hoje nessas unidades: {totalAtivos} ·
-                publicar até {dataBR(publicarAte)}
+                Pedido pelas unidades: {totalPedido} pessoas · ativos hoje nessas unidades: {totalAtivos}
+                {adicional ? "" : ` · publicar até ${dataBR(publicarAte)}`}
               </p>
             </div>
             {inicial && podeEditar && (
@@ -547,7 +685,7 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
         <SeloNatureza natureza={e.natureza} />
         <Selo status={e.status} />
         <span className="text-[12px] text-slate-500">
-          {dataBR(e.periodo_inicio)} a {dataBR(e.periodo_fim)}
+          {periodoBR(e.periodo_inicio, e.periodo_fim)}
         </span>
         {e.itens?.length > 0 && (
           <button onClick={() => window.print()}
@@ -569,7 +707,7 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
       {!rascunho && (
         <div className="bg-white rounded-xl border border-slate-200 p-4">
           <p className="text-[13px] font-medium">
-            {titulo}{e.titulo ? ` · ${e.titulo}` : ""} · {NATUREZAS[e.natureza]?.rotulo || "Rodízio"}
+            {titulo}{e.titulo ? ` · ${e.titulo}` : ""}{adicional ? "" : ` · ${NATUREZAS[e.natureza]?.rotulo || "Rodízio"}`}
           </p>
           <p className="text-[12px] text-slate-600 mt-1">
             {e.pessoas} {e.pessoas === 1 ? "pessoa" : "pessoas"} · {e.dias_pessoa} dias-pessoa ·{" "}
@@ -595,21 +733,27 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
             </p>
           )}
           <p className="text-[11px] text-slate-500 mt-3 leading-relaxed">
-            Escala publicada não se altera. Se algo precisar mudar, publique um aditivo ou uma
+            Escala publicada não se altera. Se algo precisar mudar, publique uma escala adicional ou uma
             retificação: uma escala nova apontando para esta. As duas ficam no arquivo.
           </p>
         </div>
       )}
 
       {inicial && blocoRequisicoes}
+      {blocoAdicional}
 
-      {/* ---------- montagem (rodízio e aditivo) ---------- */}
+      {/* ---------- montagem (rodízio e adicional) ---------- */}
       {rascunho && podeEditar && !inicial && (
         <div className="bg-white rounded-xl border border-slate-200 p-4">
-          <p className="text-[13px] font-medium">{e.natureza === "aditivo" ? "Quem entra neste aditivo" : "Fila de quem precisa rodar"}</p>
+          <p className="text-[13px] font-medium">
+            {adicional
+              ? pedido ? `Quem vai para ${pedido.unidade_codigo} ${pedido.local_nome || ""}` : "Quem entra nesta escala adicional"
+              : "Fila de quem precisa rodar"}
+          </p>
           <p className="text-[11px] text-slate-500 mt-1 mb-3">
-            A fila vem na ordem de quem está há mais tempo sem sair da unidade-base. Este é o primeiro
-            critério, e é ele que sustenta a escala perante o fiscal. A busca também acha quem está fora da fila.
+            {adicional
+              ? "Comece pela fila: quem está há mais tempo sem sair da unidade-base tem a preferência, e é isso que mostra o rodízio também no reforço. A busca acha qualquer colaborador; quem já está na escala da quinzena pode entrar, e a linha registra de onde ele sai."
+              : "A fila vem na ordem de quem está há mais tempo sem sair da unidade-base. Este é o primeiro critério, e é ele que sustenta a escala perante o fiscal. A busca também acha quem está fora da fila."}
           </p>
           <div className="flex gap-2 flex-wrap items-center mb-3">
             <input value={busca} onChange={(ev) => setBusca(ev.target.value)} autoFocus
@@ -664,7 +808,7 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
                 </button>
 
                 {escolhido?.codigo === c.codigo && (
-                  <Destinos token={token} escala={e} candidato={c}
+                  <Destinos token={token} escala={e} candidato={c} pedido={pedido} hoje={diaDeHoje}
                     pedir={pedir} gravar={gravar}
                     aoIncluir={async () => { setEscolhido(null); await carregar(); }} />
                 )}
@@ -706,7 +850,7 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
                       </button>
 
                       {escolhido?.codigo === c.codigo && (
-                        <Destinos token={token} escala={e} candidato={c}
+                        <Destinos token={token} escala={e} candidato={c} pedido={pedido} hoje={diaDeHoje}
                           pedir={pedir} gravar={gravar}
                           aoIncluir={async () => { setEscolhido(null); setBusca(""); await carregar(); }} />
                       )}
@@ -723,7 +867,7 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
       <div className="bg-white rounded-xl border border-slate-200 overflow-hidden">
         <div className="px-4 py-3 border-b border-slate-100 flex items-center justify-between">
           <p className="text-[13px] font-medium">
-            {inicial ? "Quem está escalado" : "Quem vai rodar"} · {e.itens?.length || 0}
+            {inicial ? "Quem está escalado" : adicional ? "Quem está nesta escala adicional" : "Quem vai rodar"} · {e.itens?.length || 0}
           </p>
           {rascunho && <p className="text-[11px] text-slate-500">{e.dias_pessoa} dias-pessoa</p>}
         </div>
@@ -761,8 +905,20 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
                     ) : (
                       <>
                         <td className="px-3 py-2 text-slate-600">
-                          {i.origem_local || "—"}
-                          {i.origem_cidade && <span className="text-slate-400"> · {i.origem_cidade}</span>}
+                          {i.sai_de_codigo ? (
+                            <>
+                              <b>{i.sai_de_codigo}</b> {i.sai_de_local || i.sai_de_nome}
+                              <span className="block text-[11px] text-sky-700">
+                                estava na Escala {numEscala(i.sai_de_escala_numero, i.sai_de_escala_ano)}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              {i.origem_local || "—"}
+                              {i.origem_cidade && <span className="text-slate-400"> · {i.origem_cidade}</span>}
+                              {adicional && <span className="block text-[11px] text-slate-400">não estava em escala nesses dias</span>}
+                            </>
+                          )}
                         </td>
                         <td className="px-3 py-2 text-slate-600">
                           <b>{i.destino_codigo}</b> {i.destino_local || i.destino_nome}
@@ -781,7 +937,12 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
                           : "text-amber-700"}`}>{i.tipo_movimento}</span>
                       )}
                     </td>
-                    <td className="px-3 py-2 text-slate-600">{dataBR(i.data_inicio)} a {dataBR(i.data_fim)}</td>
+                    <td className="px-3 py-2 text-slate-600">
+                      {dataBR(i.data_inicio)} a {dataBR(i.data_fim)}
+                      {adicional && rascunho && String(i.data_inicio).slice(0, 10) < diaDeHoje && (
+                        <span className="block text-[11px] text-rose-600">começa antes de hoje — tire e inclua de novo</span>
+                      )}
+                    </td>
                     <td className="px-3 py-2 text-right tabular-nums">{i.dias}</td>
                     {rascunho && podeEditar && (
                       <td className="px-3 py-2 text-right">
@@ -796,7 +957,8 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
         )}
       </div>
 
-      {!inicial && blocoRequisicoes}
+      {/* a adicional aberta de um pedido já mostra o pedido no quadro azul */}
+      {!inicial && !(adicional && pedido) && blocoRequisicoes}
 
       {/* ---------- publicar ---------- */}
       {rascunho && podeEditar && (
@@ -805,12 +967,21 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
             <>
               <p className="text-[13px] font-medium text-teal-300">Publicar</p>
               <p className="text-[12px] text-slate-300 mt-1 leading-relaxed">
-                A publicação dá número à escala e grava a hora e o seu nome. Depois disso ela
-                não pode mais ser alterada. Pelos Critérios, esta escala deveria estar publicada
-                até {dataBR(publicarAte)}.
+                {adicional
+                  ? "A publicação dá número à escala adicional, grava a hora e o seu nome e gera as convocações na mesma hora. Ela tem que sair ANTES de o trabalho começar — depois de publicada não pode mais ser alterada."
+                  : `A publicação dá número à escala e grava a hora e o seu nome. Depois disso ela não pode mais ser alterada. Pelos Critérios, esta escala deveria estar publicada até ${dataBR(publicarAte)}.`}
               </p>
+              {semMotivo && (
+                <p className="text-[12px] text-amber-300 mt-2">Grave o motivo, no quadro azul acima, antes de publicar.</p>
+              )}
+              {linhasVelhas.length > 0 && (
+                <p className="text-[12px] text-amber-300 mt-2">
+                  {linhasVelhas.length === 1 ? "Há 1 linha que começa" : `Há ${linhasVelhas.length} linhas que começam`} antes
+                  de hoje. Escala adicional só vale para frente: tire e inclua de novo a partir de hoje.
+                </p>
+              )}
               <div className="flex gap-2 mt-3 flex-wrap">
-                <button onClick={() => setConfirmar(true)} disabled={!e.itens?.length}
+                <button onClick={() => setConfirmar(true)} disabled={!e.itens?.length || semMotivo || linhasVelhas.length > 0}
                   className="bg-teal-600 rounded-lg px-4 py-2 text-[13px] font-medium disabled:opacity-40">
                   Publicar escala
                 </button>
@@ -829,8 +1000,9 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
               <p className="text-[12px] text-slate-300 mt-1 leading-relaxed">
                 Vai publicar {e.itens.length} {e.itens.length === 1 ? "pessoa" : "pessoas"} de{" "}
                 {dataBR(e.periodo_inicio)} a {dataBR(e.periodo_fim)}
-                {inicial ? ", como escala inicial — sem rodízio, e o documento vai dizer isso" : ""}.
-                Depois de publicada, correção só por aditivo ou retificação.
+                {inicial ? ", como escala inicial — sem rodízio, e o documento vai dizer isso" : ""}
+                {adicional ? `, como escala adicional${pedido ? ` para ${pedido.unidade_codigo}` : ""}. As convocações saem agora, para você enviar aos trabalhadores` : ""}.
+                Depois de publicada, correção só por nova escala adicional ou retificação.
               </p>
               <div className="flex gap-2 mt-3">
                 <button onClick={publicar} className="bg-teal-600 rounded-lg px-4 py-2 text-[13px] font-medium">
@@ -897,7 +1069,8 @@ function Detalhe({ token, id, podeEditar, pedir, gravar, aoVoltar }) {
 function DocumentoImpresso({ e, titulo }) {
   const inicial = e.natureza === "inicial";
   const rascunho = e.status === "rascunho";
-  const nat = NATUREZAS[e.natureza]?.rotulo || "Rodízio";
+  const adicional = e.natureza === "aditivo";
+  const nat = adicional ? "Escala adicional" : NATUREZAS[e.natureza]?.rotulo || "Rodízio";
 
   const grupos = useMemo(() => {
     const m = new Map();
@@ -921,8 +1094,8 @@ function DocumentoImpresso({ e, titulo }) {
         </div>
         <div className="text-right">
           <p className="text-[17px] font-semibold">{titulo}</p>
-          <p className="font-medium">{nat}{inicial ? " · linha de base, sem rodízio" : ""}</p>
-          <p>{dataBR(e.periodo_inicio)} a {dataBR(e.periodo_fim)}</p>
+          {!adicional && <p className="font-medium">{nat}{inicial ? " · linha de base, sem rodízio" : ""}</p>}
+          <p>{periodoBR(e.periodo_inicio, e.periodo_fim)}</p>
           {rascunho && <p className="mt-1 inline-block border border-slate-900 px-2 py-0.5 font-semibold uppercase tracking-wide">Rascunho · sem valor de documento</p>}
         </div>
       </div>
@@ -951,6 +1124,24 @@ function DocumentoImpresso({ e, titulo }) {
         </p>
       )}
 
+      {adicional && (
+        <div className="py-2 border-b border-slate-300 text-slate-800">
+          <p>
+            <b>Escala adicional</b>
+            {e.complementa_numero ? ` — complementa a Escala ${numEscala(e.complementa_numero, e.complementa_ano)}, que permanece inalterada` : ""}.
+            Vale para os dias e as pessoas abaixo, a partir da publicação.
+          </p>
+          {e.motivo && <p className="mt-0.5"><b>Motivo:</b> {e.motivo}</p>}
+          {e.pedido && (
+            <p className="mt-0.5">
+              <b>Requisição:</b> REQ {e.pedido.protocolo}, de {horaBR(e.pedido.criado_em)}, por {e.pedido.solicitante_nome} —{" "}
+              {e.pedido.quantidade} {e.pedido.quantidade === 1 ? "trabalhador" : "trabalhadores"}{e.pedido.adicional ? " a mais" : ""} para {e.pedido.unidade_codigo} {e.pedido.unidade_nome}
+              {e.pedido.assinada ? " · assinada pelo gerente da unidade" : ""}.
+            </p>
+          )}
+        </div>
+      )}
+
       {grupos.map((g) => (
         <div key={g.codigo} className="mt-3">
           <div className="flex items-baseline justify-between bg-slate-100 px-2 py-1 border-t border-slate-400">
@@ -973,7 +1164,7 @@ function DocumentoImpresso({ e, titulo }) {
                 <tr key={i.id} className="border-t border-slate-200">
                   <td className="px-2 py-0.5 tabular-nums">{i.trabalhador_codigo}</td>
                   <td className="px-2 py-0.5">{i.trabalhador_nome || "sem cadastro no MMG+"}</td>
-                  {!inicial && <td className="px-2 py-0.5">{i.origem_local || "—"}</td>}
+                  {!inicial && <td className="px-2 py-0.5">{i.sai_de_codigo ? `${i.sai_de_codigo} ${i.sai_de_local || i.sai_de_nome || ""} (Escala ${numEscala(i.sai_de_escala_numero, i.sai_de_escala_ano)})` : i.origem_local || "—"}</td>}
                   {!inicial && <td className="px-2 py-0.5">{i.tipo_movimento}</td>}
                   <td className="px-2 py-0.5">{dataBR(i.data_inicio)} a {dataBR(i.data_fim)}</td>
                   <td className="px-2 py-0.5 text-right tabular-nums">{i.dias}</td>
@@ -1000,7 +1191,7 @@ function DocumentoImpresso({ e, titulo }) {
       </div>
       <p className="mt-3 text-slate-500" style={{ fontSize: "9px" }}>
         Documento gerado pelo MMG Sindicatos em {new Date().toLocaleString("pt-BR")}. Escala publicada não se altera;
-        correções são feitas por aditivo ou retificação, que apontam para este documento.
+        correções são feitas por escala adicional ou retificação, que apontam para este documento.
         {e.hash_publicacao ? " A impressão digital acima permite conferir a integridade no sistema." : ""}
       </p>
     </div>
@@ -1008,11 +1199,19 @@ function DocumentoImpresso({ e, titulo }) {
 }
 
 /* ================================================================== */
-function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
+function Destinos({ token, escala, candidato, pedido, hoje, pedir, gravar, aoIncluir }) {
+  const adicional = escala.natureza === "aditivo";
+  /* escala adicional aberta a partir de um pedido: o destino é a unidade que pediu */
+  const fixo = adicional && pedido && pedido.unidade_id
+    ? { id: pedido.unidade_id, codigo: pedido.unidade_codigo, local: pedido.local_nome,
+        nome_completo: pedido.unidade_nome, setor: pedido.unidade_setor, cidade: pedido.local_cidade }
+    : null;
   const [lista, setLista] = useState(null);
   const [erro, setErro] = useState("");
-  const [destino, setDestino] = useState(null);
-  const inicioPadrao = String(escala.periodo_inicio).slice(0, 10);
+  const [destino, setDestino] = useState(fixo);
+  const inicioDaEscala = String(escala.periodo_inicio).slice(0, 10);
+  /* a adicional só vale para frente */
+  const inicioPadrao = adicional && hoje && inicioDaEscala < hoje ? hoje : inicioDaEscala;
   const limite = escala.natureza === "rodizio" ? (escala.dias_por_mes || 5) : 999;
   const [inicio, setInicio] = useState(inicioPadrao);
   const [fim, setFim] = useState(escala.natureza === "rodizio"
@@ -1039,7 +1238,7 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
   }, [buscaU, candidato.local_base_id, token]);
 
   useEffect(() => {
-    if (!candidato.local_base_id) { setLista([]); return; }
+    if (fixo || !candidato.local_base_id) { setLista([]); return; }
     pedir(`/escalas/destinos/${candidato.local_base_id}`, token)
       .then(setLista).catch((e) => { setErro(e.message); setLista([]); });
   }, [candidato.local_base_id, token]);
@@ -1070,8 +1269,8 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
 
   return (
     <div className="mt-1.5 ml-2 border-l-2 border-teal-200 pl-3 pb-2">
-      {!lista && <p className="text-[12px] text-slate-400">Procurando destinos…</p>}
-      {lista && lista.length === 0 && (
+      {!fixo && !lista && <p className="text-[12px] text-slate-400">Procurando destinos…</p>}
+      {!fixo && lista && lista.length === 0 && (
         <p className="text-[12px] text-amber-700">
           {candidato.local_base_id
             ? "Nenhuma unidade com movimento recente foi sugerida. Procure o destino na busca abaixo."
@@ -1100,6 +1299,7 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
         </div>
       ))}
 
+      {!fixo && (
       <div className="mb-2 mt-1">
         <p className="text-[10.5px] text-slate-500 uppercase tracking-wide mb-1">Buscar outra unidade</p>
         <input value={buscaU} onChange={(ev) => setBuscaU(ev.target.value)}
@@ -1126,6 +1326,7 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
           </div>
         )}
       </div>
+      )}
 
       {destino && (
         <div className="mt-2 bg-slate-50 rounded-lg p-3">
@@ -1135,7 +1336,8 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
           <div className="flex gap-2 flex-wrap items-end">
             <div>
               <p className="text-[10.5px] text-slate-500 mb-1">De</p>
-              <input type="date" value={inicio} onChange={(e) => setInicio(e.target.value)}
+              <input type="date" value={inicio} min={adicional ? hoje : undefined}
+                onChange={(e) => { setInicio(e.target.value); if (fim < e.target.value) setFim(e.target.value); }}
                 className="border border-slate-200 rounded-lg px-2 py-1.5 text-[12px]" />
             </div>
             <div>
@@ -1143,7 +1345,7 @@ function Destinos({ token, escala, candidato, pedir, gravar, aoIncluir }) {
               <input type="date" value={fim} min={inicio} onChange={(e) => setFim(e.target.value)}
                 className="border border-slate-200 rounded-lg px-2 py-1.5 text-[12px]" />
             </div>
-            <button onClick={incluir} disabled={salvando || dias < 1 || dias > limite}
+            <button onClick={incluir} disabled={salvando || dias < 1 || dias > limite || (adicional && hoje && inicio < hoje)}
               className="bg-teal-600 text-white rounded-lg px-4 py-2 text-[12.5px] font-medium disabled:opacity-40">
               {salvando ? "…" : `Incluir · ${dias} ${dias === 1 ? "dia" : "dias"}`}
             </button>

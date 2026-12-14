@@ -32,7 +32,15 @@ const RECADO_PRAZO = (corte) => [
   "MMG.",
 ];
 
-const hoje = () => new Date().toISOString().slice(0, 10);
+/* O dia de HOJE aqui, não em UTC (que vira o dia às 21h de Brasília). */
+const paraISO = (d) =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const hoje = () => paraISO(new Date());
+const somaDia = (texto, n) => {
+  const d = new Date(texto + "T12:00:00");
+  d.setDate(d.getDate() + n);
+  return paraISO(d);
+};
 const dataBR = (d) => {
   if (!d) return "";
   const [ano, mes, dia] = String(d).slice(0, 10).split("-");
@@ -108,7 +116,8 @@ export default function Requisicao({ token, unidadeParam }) {
   const debounce = useRef(null);
 
   const [funcoes, setFuncoes] = useState({});      // { codigo: quantidade }
-  const [modo, setModo] = useState("quinzena");    // quinzena | avulsa
+  const [modo, setModo] = useState("quinzena");    // quinzena | adicional | avulsa
+  const [motivoAd, setMotivoAd] = useState("");    // 14/12/2026 — motivo do pedido adicional
   const [quinzena, setQuinzena] = useState(null);  // objeto da lista
   const [inicio, setInicio] = useState("");
   const [fim, setFim] = useState("");
@@ -161,12 +170,24 @@ export default function Requisicao({ token, unidadeParam }) {
 
   /* Em qual quinzena cai o pedido avulso, para avisar antes do envio */
   const quinzenaDoAvulso = useMemo(() => {
-    if (modo !== "avulsa" || !inicio) return null;
+    if (modo === "quinzena" || !inicio) return null;
     return quinzenas.find((q) =>
       String(q.quinzena_inicio).slice(0, 10) <= inicio && String(q.quinzena_fim).slice(0, 10) >= inicio) || null;
   }, [modo, inicio, quinzenas]);
 
-  const foraDoPrazo = modo === "quinzena" ? !!quinzena?.corte_passou : !!quinzenaDoAvulso?.corte_passou;
+  const adicional = modo === "adicional";
+  /* pedido adicional nasce depois do corte por natureza: não é atraso */
+  const foraDoPrazo = adicional ? false
+    : modo === "quinzena" ? !!quinzena?.corte_passou : !!quinzenaDoAvulso?.corte_passou;
+
+  function escolherModo(v) {
+    setModo(v);
+    if (v === "adicional") {
+      const amanha = somaDia(hoje(), 1);
+      if (!inicio || inicio < hoje()) { setInicio(amanha); setFim(amanha); }
+    }
+  }
+  const fimDaQuinzena = quinzenaDoAvulso ? String(quinzenaDoAvulso.quinzena_fim).slice(0, 10) : "";
 
   async function enviar() {
     setEnviando(true); setErro("");
@@ -176,10 +197,12 @@ export default function Requisicao({ token, unidadeParam }) {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           unidade_id: unidade?.id,
-          tipo: modo,
+          tipo: modo === "quinzena" ? "quinzena" : "avulsa",
+          adicional,
+          motivo_adicional: adicional ? motivoAd.trim() : null,
           quinzena_inicio: modo === "quinzena" ? String(quinzena?.quinzena_inicio).slice(0, 10) : null,
-          previsao_inicio: modo === "avulsa" ? inicio : null,
-          previsao_fim: modo === "avulsa" ? fim : null,
+          previsao_inicio: modo !== "quinzena" ? inicio : null,
+          previsao_fim: modo !== "quinzena" ? fim : null,
           funcoes: Object.entries(funcoes).filter(([, q]) => q > 0).map(([funcao, quantidade]) => ({ funcao, quantidade })),
           turno: turno || null,
           hora_inicio: horaInicio || null,
@@ -200,13 +223,14 @@ export default function Requisicao({ token, unidadeParam }) {
   function outroPedido() {
     setRecibo(null); setEstado("formulario");
     if (!travada) { setUnidade(null); setBusca(""); }
-    setFuncoes({}); setInicio(""); setFim(""); setTurno("");
+    setFuncoes({}); setInicio(""); setFim(""); setTurno(""); setMotivoAd(""); setModo("quinzena");
     setHoraInicio(""); setHoraFim(""); setEscolhidas([]); setObservacoes("");
     setDetalhado(false); setErro("");
   }
 
   const datasOk = modo === "quinzena" ? !!quinzena : (inicio && fim && fim >= inicio);
-  const podeEnviar = unidade && total >= 1 && datasOk && nome.trim().length >= 3;
+  const motivoOk = !adicional || motivoAd.trim().length >= 5;
+  const podeEnviar = unidade && total >= 1 && datasOk && motivoOk && nome.trim().length >= 3;
 
   if (estado === "carregando") {
     return <Moldura><p className="text-sm text-slate-400">Abrindo…</p></Moldura>;
@@ -233,7 +257,9 @@ export default function Requisicao({ token, unidadeParam }) {
             <div className="w-14 h-14 rounded-full bg-emerald-100 grid place-items-center mx-auto mb-4">
               <span className="text-emerald-700 text-2xl">✓</span>
             </div>
-            <p className="text-[16px] font-semibold text-slate-900">Pedido recebido</p>
+            <p className="text-[16px] font-semibold text-slate-900">
+              {recibo.adicional ? "Pedido adicional recebido" : "Pedido recebido"}
+            </p>
             <p className="text-[13px] text-slate-600 mt-1">
               Protocolo <b className="tabular-nums">{recibo.protocolo}</b>
             </p>
@@ -241,22 +267,36 @@ export default function Requisicao({ token, unidadeParam }) {
 
           <div className="mt-4 bg-slate-50 rounded-xl p-4 text-[12.5px] text-slate-700 space-y-1">
             <p><span className="text-slate-500">Unidade</span> · {unidade?.codigo} {unidade?.nome}</p>
-            <p><span className="text-slate-500">Pessoas</span> · {recibo.quantidade} no total</p>
+            <p><span className="text-slate-500">Pessoas</span> · {recibo.quantidade} {recibo.adicional ? "a mais" : "no total"}</p>
             {(recibo.funcoes || []).map((f) => (
               <p key={f.funcao} className="pl-3">{f.quantidade} × {f.nome}</p>
             ))}
-            {recibo.tipo === "avulsa" ? (
+            {recibo.adicional ? (
+              <>
+                <p><span className="text-slate-500">Reforço</span> · {inicio === fim ? dataBR(inicio) : `${dataBR(inicio)} a ${dataBR(fim)}`}</p>
+                <p><span className="text-slate-500">Motivo</span> · {motivoAd.trim()}</p>
+              </>
+            ) : recibo.tipo === "avulsa" ? (
               <p><span className="text-slate-500">Período</span> · {dataBR(inicio)} a {dataBR(fim)} · entra na escala da {rotuloQuinzena(recibo)}</p>
             ) : (
               <p><span className="text-slate-500">Período apurado</span> · {rotuloQuinzena(recibo)}</p>
             )}
             <p><span className="text-slate-500">Encerramento da requisição</span> · {dataBR(recibo.encerramento)}</p>
-            {recibo.aditivo && (
-              <p className="text-sky-800">A escala desta quinzena já foi publicada: o pedido entra como aditivo.</p>
+            {recibo.aditivo && !recibo.adicional && (
+              <p className="text-sky-800">A escala desta quinzena já foi publicada: o pedido será atendido por escala adicional.</p>
             )}
           </div>
 
-          {!recibo.fora_do_prazo && (
+          {recibo.adicional && (
+            <div className="mt-4 bg-sky-50 border border-sky-200 rounded-xl p-4">
+              <p className="text-[12.5px] text-sky-900 leading-relaxed">
+                O sindicato vai publicar uma <b>escala adicional</b> com os nomes e avisar os
+                trabalhadores <b>antes do início do trabalho</b>. O atendimento depende de haver
+                trabalhadores aptos disponíveis — se faltar gente, avisamos por telefone.
+              </p>
+            </div>
+          )}
+          {!recibo.fora_do_prazo && !recibo.adicional && (
             <p className="text-[13px] text-slate-600 mt-4 leading-relaxed text-center">
               O sindicato vai montar a escala e divulgar aos trabalhadores antes do início da quinzena.
             </p>
@@ -342,9 +382,9 @@ export default function Requisicao({ token, unidadeParam }) {
         <div className="bg-white rounded-2xl p-4">
           <p className="text-[13px] font-medium text-slate-900 mb-1">Para quando?</p>
           <div className="flex gap-2 mb-3">
-            {[["quinzena", "Uma quinzena"], ["avulsa", "Datas avulsas"]].map(([v, r]) => (
-              <button key={v} onClick={() => setModo(v)}
-                className={`flex-1 px-3 py-2.5 rounded-xl text-[13px] border ${
+            {[["quinzena", "Uma quinzena"], ["adicional", "Reforço agora"], ["avulsa", "Datas avulsas"]].map(([v, r]) => (
+              <button key={v} onClick={() => escolherModo(v)}
+                className={`flex-1 px-2 py-2.5 rounded-xl text-[12.5px] leading-tight border ${
                   modo === v ? "bg-slate-900 text-white border-slate-900"
                              : "bg-white text-slate-600 border-slate-300"}`}>{r}</button>
             ))}
@@ -370,6 +410,65 @@ export default function Requisicao({ token, unidadeParam }) {
               {quinzenasOferecidas.length === 0 && (
                 <p className="text-[12px] text-rose-600">Não consegui calcular as quinzenas. Use datas avulsas.</p>
               )}
+            </div>
+          )}
+
+          {adicional && (
+            <div className="space-y-3">
+              <div className="bg-sky-50 border border-sky-200 rounded-xl p-3">
+                <p className="text-[12px] text-sky-900 leading-relaxed">
+                  <b>Pedido adicional.</b> Use quando precisar de gente a mais no meio da quinzena —
+                  pode pedir hoje para começar amanhã. O sindicato publica uma escala adicional
+                  antes de o trabalho começar.
+                </p>
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 mb-1">Começa</p>
+                <div className="flex gap-2 mb-2">
+                  {[["Hoje", hoje()], ["Amanhã", somaDia(hoje(), 1)]].map(([rotulo, dia]) => (
+                    <button key={rotulo} type="button"
+                      onClick={() => { setInicio(dia); if (!fim || fim < dia) setFim(dia); }}
+                      className={`flex-1 px-3 py-2.5 rounded-xl text-[13px] border ${
+                        inicio === dia ? "bg-teal-600 text-white border-teal-600"
+                                       : "bg-white text-slate-600 border-slate-300"}`}>
+                      {rotulo} · {diaMes(dia)}
+                    </button>
+                  ))}
+                </div>
+                <input type="date" value={inicio} min={hoje()}
+                  onChange={(e) => { setInicio(e.target.value); if (!fim || fim < e.target.value) setFim(e.target.value); }}
+                  className="w-full border border-slate-300 rounded-xl px-3 py-3 text-[15px]" />
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 mb-1">Até quando</p>
+                <div className="flex gap-2 mb-2">
+                  <button type="button" onClick={() => setFim(inicio)} disabled={!inicio}
+                    className={`flex-1 px-3 py-2.5 rounded-xl text-[13px] border disabled:opacity-40 ${
+                      inicio && fim === inicio ? "bg-teal-600 text-white border-teal-600"
+                                               : "bg-white text-slate-600 border-slate-300"}`}>
+                    Só esse dia
+                  </button>
+                  {fimDaQuinzena && fimDaQuinzena > inicio && (
+                    <button type="button" onClick={() => setFim(fimDaQuinzena)}
+                      className={`flex-1 px-3 py-2.5 rounded-xl text-[13px] border ${
+                        fim === fimDaQuinzena ? "bg-teal-600 text-white border-teal-600"
+                                              : "bg-white text-slate-600 border-slate-300"}`}>
+                      Até o fim da quinzena · {diaMes(fimDaQuinzena)}
+                    </button>
+                  )}
+                </div>
+                <input type="date" value={fim} min={inicio || hoje()} onChange={(e) => setFim(e.target.value)}
+                  className="w-full border border-slate-300 rounded-xl px-3 py-3 text-[15px]" />
+              </div>
+              <div>
+                <p className="text-[11px] text-slate-500 mb-1">Por que precisa do reforço?</p>
+                <textarea value={motivoAd} onChange={(e) => setMotivoAd(e.target.value)} rows={2} maxLength={500}
+                  placeholder="Ex.: chegada de carga extra, falta de pessoal, recebimento acima do previsto"
+                  className="w-full border border-slate-300 rounded-xl px-3 py-3 text-[14px]" />
+                {!motivoOk && motivoAd.length > 0 && (
+                  <p className="text-[11.5px] text-amber-700 mt-1">Escreva um pouco mais — o motivo fica registrado no pedido.</p>
+                )}
+              </div>
             </div>
           )}
 
@@ -409,9 +508,13 @@ export default function Requisicao({ token, unidadeParam }) {
 
         {/* ---- quantas pessoas, por função ---- */}
         <div className="bg-white rounded-2xl p-4">
-          <p className="text-[13px] font-medium text-slate-900 mb-1">Quantas pessoas, por função?</p>
+          <p className="text-[13px] font-medium text-slate-900 mb-1">
+            {adicional ? "Quantas pessoas a mais, por função?" : "Quantas pessoas, por função?"}
+          </p>
           <p className="text-[11.5px] text-slate-500 mb-3">
-            Contando as que já estão na unidade — é o quadro completo que você quer para o período.
+            {adicional
+              ? "Só o reforço — não conte quem já está trabalhando na unidade."
+              : "Contando as que já estão na unidade — é o quadro completo que você quer para o período."}
           </p>
           <div className="space-y-2">
             {funcoesRef.map((f) => (
@@ -427,7 +530,7 @@ export default function Requisicao({ token, unidadeParam }) {
             ))}
           </div>
           <p className="text-[13px] text-slate-700 mt-3 text-right">
-            Total: <b className="tabular-nums">{total}</b> {total === 1 ? "pessoa" : "pessoas"}
+            {adicional ? "Reforço" : "Total"}: <b className="tabular-nums">{total}</b> {total === 1 ? "pessoa" : "pessoas"}{adicional ? " a mais" : ""}
           </p>
         </div>
 
@@ -526,12 +629,14 @@ export default function Requisicao({ token, unidadeParam }) {
 
         <button onClick={enviar} disabled={!podeEnviar || enviando}
           className="w-full bg-teal-600 text-white rounded-xl py-4 text-[15px] font-semibold disabled:opacity-40">
-          {enviando ? "Enviando…" : "Enviar pedido"}
+          {enviando ? "Enviando…" : adicional ? "Enviar pedido adicional" : "Enviar pedido"}
         </button>
 
         {!podeEnviar && (
           <p className="text-[12px] text-slate-500 text-center">
-            Falta escolher a unidade, o período, ao menos uma função e escrever seu nome.
+            {adicional
+              ? "Falta escolher a unidade, as datas, o motivo do reforço, ao menos uma função e escrever seu nome."
+              : "Falta escolher a unidade, o período, ao menos uma função e escrever seu nome."}
           </p>
         )}
         <div className="h-6" />
@@ -543,7 +648,7 @@ export default function Requisicao({ token, unidadeParam }) {
 /* ==================================================================
  * ABA DO PAINEL — quem já está logado
  * ================================================================ */
-export function Requisicoes({ token, podeEditar, pedir, gravar }) {
+export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala }) {
   const [linhas, setLinhas] = useState(null);
   const [links, setLinks] = useState([]);
   const [quinzenas, setQuinzenas] = useState([]);
@@ -609,6 +714,20 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
       await gravar(`/requisicoes/${id}`, token, { status }, "PATCH");
       await carregar();
     } catch (e) { setErro(e.message); }
+  }
+
+  /* 14/12/2026 — do pedido direto para o rascunho da escala adicional */
+  const [abrindoAdicional, setAbrindoAdicional] = useState(null);
+  function irParaEscala(escalaId) {
+    sessionStorage.setItem("mmg_abrir_escala", escalaId);
+    if (aoAbrirEscala) aoAbrirEscala();
+  }
+  async function atenderComAdicional(r) {
+    setAbrindoAdicional(r.id); setErro("");
+    try {
+      const d = await gravar(`/escalas/adicional/${r.id}`, token, {}, "POST");
+      irParaEscala(d.id);
+    } catch (e) { setErro(e.message); } finally { setAbrindoAdicional(null); }
   }
 
   function abrirCancelamento(id) { setCancelando(id); setMotivo(""); setObservacao(""); setErro(""); }
@@ -835,6 +954,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
                       <td className="px-3 py-3">
                         <code className="text-[10px] font-semibold text-teal-700">{protocoloPainel(r)}</code>
                         {r.fora_do_prazo && <span className="block mt-1 text-[9.5px] text-rose-600">fora do prazo</span>}
+                        {r.adicional && <span className="block mt-1 text-[9.5px] text-sky-700 font-semibold">adicional</span>}
                       </td>
                       <td className="px-3 py-3 max-w-[260px]">
                         <p className="font-semibold text-slate-800">{r.unidade_codigo}</p>
@@ -903,10 +1023,13 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
                     {r.fora_do_prazo && (
                       <span className="ml-2 text-[10.5px] bg-amber-100 text-amber-800 rounded px-1.5 py-0.5 align-middle">fora do prazo</span>
                     )}
-                    {r.aditivo && (
-                      <span className="ml-2 text-[10.5px] bg-sky-100 text-sky-800 rounded px-1.5 py-0.5 align-middle">aditivo</span>
+                    {r.adicional && (
+                      <span className="ml-2 text-[10.5px] bg-sky-600 text-white rounded px-1.5 py-0.5 align-middle">adicional</span>
                     )}
-                    {r.tipo === "avulsa" && (
+                    {r.aditivo && !r.adicional && (
+                      <span className="ml-2 text-[10.5px] bg-sky-100 text-sky-800 rounded px-1.5 py-0.5 align-middle">escala já publicada</span>
+                    )}
+                    {r.tipo === "avulsa" && !r.adicional && (
                       <span className="ml-2 text-[10.5px] bg-slate-100 text-slate-700 rounded px-1.5 py-0.5 align-middle">avulsa</span>
                     )}
                     {r.urgente && !r.fora_do_prazo && (
@@ -916,8 +1039,13 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
                   <p className="text-[12.5px] text-slate-600">{r.unidade_nome}</p>
                   <p className="text-[11.5px] text-slate-500 mt-0.5">
                     {r.local_cidade || "—"}
-                    {r.quinzena_inicio && ` · ${rotuloQuinzena(r)}`}
-                    {r.tipo === "avulsa" && ` · ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}
+                    {r.adicional
+                      ? ` · reforço ${String(r.previsao_inicio).slice(0, 10) === String(r.previsao_fim).slice(0, 10)
+                          ? `em ${dataBR(r.previsao_inicio)}` : `de ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}`
+                      : <>
+                          {r.quinzena_inicio && ` · ${rotuloQuinzena(r)}`}
+                          {r.tipo === "avulsa" && ` · ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}
+                        </>}
                     {r.encerramento && ` · encerra ${dataBR(r.encerramento)}`}
                     {r.turno ? ` · ${r.turno}` : ""}
                   </p>
@@ -938,6 +1066,25 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
                       {(r.atividades_nomes || r.atividades).join(", ")}
                       {r.atividades_de_risco > 0 && <span className="text-amber-700"> · exige NR em dia</span>}
                     </p>
+                  )}
+                  {r.adicional && r.motivo_adicional && (
+                    <p className="text-[12px] text-sky-900 mt-1.5">
+                      <span className="text-sky-700 font-medium">Motivo do reforço:</span> {r.motivo_adicional}
+                    </p>
+                  )}
+                  {(r.escalas_adicionais || []).length > 0 && (
+                    <div className="mt-2 flex gap-1.5 flex-wrap">
+                      {r.escalas_adicionais.map((ea) => (
+                        <button key={ea.id} type="button" onClick={() => irParaEscala(ea.id)}
+                          className={`text-[11px] rounded-lg px-2.5 py-1 border ${
+                            ea.status === "publicada" ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                                                      : "bg-amber-50 border-amber-200 text-amber-800"}`}>
+                          {ea.numero
+                            ? `Escala adicional ${String(ea.numero).padStart(3, "0")}/${ea.ano} · publicada`
+                            : "Escala adicional em rascunho · abrir"}
+                        </button>
+                      ))}
+                    </div>
                   )}
                   {r.observacoes && (
                     <p className="text-[12px] text-slate-600 mt-1.5 italic">"{r.observacoes}"</p>
@@ -1038,6 +1185,14 @@ export function Requisicoes({ token, podeEditar, pedir, gravar }) {
   
               {podeEditar && r.status !== "atendida" && r.status !== "cancelada" && cancelando !== r.id && (
                 <div className="flex gap-2 mt-3 flex-wrap">
+                  {(r.adicional || r.aditivo) && (
+                    <button onClick={() => atenderComAdicional(r)} disabled={abrindoAdicional === r.id}
+                      className="px-3 py-1.5 rounded-lg text-[12px] bg-slate-900 text-white font-medium disabled:opacity-50">
+                      {abrindoAdicional === r.id ? "Abrindo…"
+                        : (r.escalas_adicionais || []).some((ea) => ea.status === "rascunho")
+                        ? "Continuar a escala adicional" : "Atender com escala adicional"}
+                    </button>
+                  )}
                   {r.status === "aberta" && (
                     <button onClick={() => mudar(r.id, "em_atendimento")}
                       className="px-3 py-1.5 rounded-lg text-[12px] bg-sky-600 text-white">Assumir</button>

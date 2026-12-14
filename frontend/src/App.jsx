@@ -2710,7 +2710,8 @@ function Painel({ token, sair }) {
         {aba === "atividades" && <Atividades token={token} pedir={pedir} />}
         {aba === "validacoes" && <Validacoes token={token} pedir={pedir} />}
         {aba === "requisicoes" && (
-          <Requisicoes token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar} />
+          <Requisicoes token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar}
+            aoAbrirEscala={() => setAba("escalas")} />
         )}
         {aba === "rodizio" && (
           <RodizioUnidade token={token} podeEditar={podeEditar} pedir={pedir} gravar={gravar} />

@@ -184,7 +184,15 @@ router.post('/publico/:token', async (req, res, next) => {
     const unidadeId = l.unidade_id || b.unidade_id;
     if (!unidadeId) return res.status(400).json({ error: 'Escolha a unidade' });
 
-    const tipo = b.tipo === 'avulsa' ? 'avulsa' : 'quinzena';
+    /* 14/12/2026 — PEDIDO ADICIONAL: reforco no meio da quinzena, pedido hoje
+       para amanha. E um pedido avulso (tem inicio e fim) com motivo, e NAO
+       conta como fora do prazo — o banco cuida disso (32_escala_adicional.sql). */
+    const adicional = b.adicional === true;
+    const tipo = adicional || b.tipo === 'avulsa' ? 'avulsa' : 'quinzena';
+    const motivoAdicional = String(b.motivo_adicional || '').trim().slice(0, 500);
+    if (adicional && motivoAdicional.length < 5) {
+      return res.status(400).json({ error: 'Diga em poucas palavras o motivo do reforco' });
+    }
 
     /* funcoes: lista fechada, quantidade inteira >= 1 */
     const ref = await funcoesRef();
@@ -220,7 +228,7 @@ router.post('/publico/:token', async (req, res, next) => {
       fimTxt = soData(q.quinzena_fim);
     } else {
       if (!b.previsao_inicio || !b.previsao_fim) {
-        return res.status(400).json({ error: 'Pedido avulso precisa de inicio e fim' });
+        return res.status(400).json({ error: adicional ? 'Informe de quando ate quando e o reforco' : 'Pedido avulso precisa de inicio e fim' });
       }
       inicioTxt = b.previsao_inicio; fimTxt = b.previsao_fim;
       if (fimTxt < inicioTxt) return res.status(400).json({ error: 'O fim vem antes do inicio' });
@@ -257,8 +265,8 @@ router.post('/publico/:token', async (req, res, next) => {
         (sindicato_id, unidade_id, quantidade, previsao_inicio, previsao_fim,
          turno, hora_inicio, hora_fim, atividades, observacoes,
          solicitante_nome, solicitante_fone, solicitante_tipo,
-         origem_link, ip, navegador, tipo)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17)
+         origem_link, ip, navegador, tipo, adicional, motivo_adicional)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19)
       returning id
     `, [
       l.sindicato_id, unidadeId, quantidade, inicioTxt, fimTxt,
@@ -267,6 +275,7 @@ router.post('/publico/:token', async (req, res, next) => {
       nome, (b.solicitante_fone || '').replace(/\D/g, '') || null,
       b.solicitante_tipo === 'mmg' ? 'mmg' : 'unidade',
       l.id, ip, (req.headers['user-agent'] || '').slice(0, 300), tipo,
+      adicional, adicional ? motivoAdicional : null,
     ]);
 
     for (const f of funcoes) {
@@ -284,8 +293,10 @@ router.post('/publico/:token', async (req, res, next) => {
 
     await registrarEvento({
       tipo: 'requisicao_criada',
-      titulo: 'Requisição criada',
-      descricao: `Pedido de ${quantidade} pessoa(s)`,
+      titulo: adicional ? 'Requisição adicional criada' : 'Requisição criada',
+      descricao: adicional
+        ? `Pedido adicional de ${quantidade} pessoa(s) — motivo: ${motivoAdicional}`
+        : `Pedido de ${quantidade} pessoa(s)`,
       ator: nome,
       requisicaoId: r.id,
       entidadeTipo: 'requisicao',
@@ -296,13 +307,14 @@ router.post('/publico/:token', async (req, res, next) => {
       dados: {
         quantidade,
         tipo,
+        adicional,
         fora_do_prazo: !!v?.fora_do_prazo,
         quinzena_inicio: v?.quinzena_inicio || null,
       },
       chaveUnica: `requisicao_criada:${r.id}`,
     });
 
-    res.status(201).json({ protocolo: protocolo(r.id), ...v });
+    res.status(201).json({ protocolo: protocolo(r.id), ...v, adicional });
   } catch (e) { next(e); }
 });
 
@@ -380,6 +392,15 @@ router.get('/', autenticar, async (req, res, next) => {
              r.local_nome, r.local_cidade, r.atividades_de_risco,
              r.tipo, r.quinzena_numero, r.quinzena_inicio, r.quinzena_fim, r.corte,
              r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes,
+             rq.adicional, rq.motivo_adicional,
+             coalesce((
+               select json_agg(json_build_object(
+                 'id', ea.id, 'numero', ea.numero, 'ano', ea.ano, 'status', ea.status,
+                 'periodo_inicio', ea.periodo_inicio, 'periodo_fim', ea.periodo_fim
+               ) order by ea.criado_em)
+                 from escalas ea
+                where ea.requisicao_id = r.id and ea.natureza = 'aditivo' and ea.status <> 'cancelada'
+             ), '[]'::json) as escalas_adicionais,
              (select usr.id
                 from unidade_gerentes ug
                 join usuarios usr on usr.id = ug.usuario_id
@@ -411,6 +432,7 @@ router.get('/', autenticar, async (req, res, next) => {
                 where a.requisicao_id = r.id
              ), '[]'::json) as assinaturas
         from v_requisicoes r
+        join requisicoes rq on rq.id = r.id
         ${onde.length ? 'where ' + onde.join(' and ') : ''}
        order by (r.status = 'aberta') desc, r.fora_do_prazo desc, r.urgente desc,
                 r.quinzena_inicio, r.previsao_inicio, r.criado_em desc
