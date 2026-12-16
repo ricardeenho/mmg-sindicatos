@@ -69,6 +69,7 @@ function statusVisual(r) {
   const assinaturas = r?.assinaturas || [];
   const assinatura = assinaturas[0];
 
+  if (r.encerra_pedido && r.status !== "cancelada") return "Pedido encerrado";
   if (r.status === "cancelada") return "Cancelada";
   if (r.status === "atendida") return "Concluída";
   if (assinatura?.status === "assinada") return "Assinada";
@@ -759,6 +760,41 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
     } catch (e) { setErro(e.message); } finally { setAbrindoAdicional(null); }
   }
 
+  /* 15/12/2026 — ENCERRAR O PEDIDO DA UNIDADE: grava a requisição de zero
+     pessoas que, no MMG+, encerra o pedido que vinha valendo. */
+  const [encerrando, setEncerrando] = useState(null);     // a requisição de onde o botão foi apertado
+  const [previa, setPrevia] = useState(null);
+  const [dataEnc, setDataEnc] = useState("");
+  const [motivoEnc, setMotivoEnc] = useState("");
+  const [salvandoEnc, setSalvandoEnc] = useState(false);
+  const [erroEnc, setErroEnc] = useState("");
+  const [encerradoOk, setEncerradoOk] = useState(null);
+
+  function abrirEncerramento(r) {
+    setEncerrando(r); setPrevia(null); setDataEnc(hoje()); setMotivoEnc(""); setErroEnc(""); setEncerradoOk(null);
+  }
+  function fecharEncerramento() { setEncerrando(null); setPrevia(null); setErroEnc(""); setEncerradoOk(null); }
+
+  useEffect(() => {
+    if (!encerrando || !dataEnc || encerradoOk) return;
+    let vivo = true;
+    pedir(`/requisicoes/encerrar/previa?unidade_id=${encerrando.unidade_id}&data=${dataEnc}`, token)
+      .then((d) => { if (vivo) setPrevia(d); })
+      .catch((e) => { if (vivo) setErroEnc(e.message); });
+    return () => { vivo = false; };
+  }, [encerrando, dataEnc, encerradoOk, token]);
+
+  async function confirmarEncerramento() {
+    if (!encerrando) return;
+    setSalvandoEnc(true); setErroEnc("");
+    try {
+      const d = await gravar("/requisicoes/encerrar", token,
+        { unidade_id: encerrando.unidade_id, data: dataEnc, motivo: motivoEnc.trim() }, "POST");
+      setEncerradoOk(d);
+      await carregar();
+    } catch (e) { setErroEnc(e.message); } finally { setSalvandoEnc(false); }
+  }
+
   function abrirCancelamento(id) { setCancelando(id); setMotivo(""); setObservacao(""); setErro(""); }
   function fecharCancelamento() { setCancelando(null); setMotivo(""); setObservacao(""); }
 
@@ -984,6 +1020,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                         <code className="text-[10px] font-semibold text-teal-700">{protocoloPainel(r)}</code>
                         {r.fora_do_prazo && <span className="block mt-1 text-[9.5px] text-rose-600">fora do prazo</span>}
                         {r.adicional && <span className="block mt-1 text-[9.5px] text-sky-700 font-semibold">adicional</span>}
+                        {r.encerra_pedido && <span className="block mt-1 text-[9.5px] text-slate-700 font-semibold">encerramento</span>}
                       </td>
                       <td className="px-3 py-3 max-w-[260px]">
                         <p className="font-semibold text-slate-800">{r.unidade_codigo}</p>
@@ -993,7 +1030,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                         <p className="text-slate-700">{r.solicitante_nome || "—"}</p>
                         <p className="text-[10px] text-slate-400">{r.solicitante_fone || ""}</p>
                       </td>
-                      <td className="px-3 py-3 text-right font-semibold tabular-nums">{r.quantidade}</td>
+                      <td className="px-3 py-3 text-right font-semibold tabular-nums">{r.encerra_pedido ? "—" : r.quantidade}</td>
                       <td className="px-3 py-3">
                         <span className="inline-flex rounded-full bg-slate-100 text-slate-700 px-2 py-1 text-[10px]">
                           {statusVisual(r)}
@@ -1048,8 +1085,13 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     <span className="text-[10px] text-slate-400">{dataBR(r.criado_em)}</span>
                   </div>
                   <p className="text-[14px] font-semibold">
-                    {r.quantidade} {r.quantidade === 1 ? "pessoa" : "pessoas"} · {r.unidade_codigo}
-                    {r.fora_do_prazo && (
+                    {r.encerra_pedido
+                      ? <>Pedido encerrado · {r.unidade_codigo}</>
+                      : <>{r.quantidade} {r.quantidade === 1 ? "pessoa" : "pessoas"} · {r.unidade_codigo}</>}
+                    {r.encerra_pedido && (
+                      <span className="ml-2 text-[10.5px] bg-slate-800 text-white rounded px-1.5 py-0.5 align-middle">encerramento</span>
+                    )}
+                    {r.fora_do_prazo && !r.encerra_pedido && (
                       <span className="ml-2 text-[10.5px] bg-amber-100 text-amber-800 rounded px-1.5 py-0.5 align-middle">fora do prazo</span>
                     )}
                     {r.adicional && (
@@ -1058,24 +1100,26 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     {r.aditivo && !r.adicional && (
                       <span className="ml-2 text-[10.5px] bg-sky-100 text-sky-800 rounded px-1.5 py-0.5 align-middle">escala já publicada</span>
                     )}
-                    {r.tipo === "avulsa" && !r.adicional && (
+                    {r.tipo === "avulsa" && !r.adicional && !r.encerra_pedido && (
                       <span className="ml-2 text-[10.5px] bg-slate-100 text-slate-700 rounded px-1.5 py-0.5 align-middle">avulsa</span>
                     )}
-                    {r.urgente && !r.fora_do_prazo && (
+                    {r.urgente && !r.fora_do_prazo && !r.encerra_pedido && (
                       <span className="ml-2 text-[10.5px] bg-rose-100 text-rose-700 rounded px-1.5 py-0.5 align-middle">urgente</span>
                     )}
                   </p>
                   <p className="text-[12.5px] text-slate-600">{r.unidade_nome}</p>
                   <p className="text-[11.5px] text-slate-500 mt-0.5">
                     {r.local_cidade || "—"}
-                    {r.adicional
+                    {r.encerra_pedido
+                      ? ` · a unidade fica sem pedido a partir de ${dataBR(r.previsao_inicio)}`
+                      : r.adicional
                       ? ` · reforço ${String(r.previsao_inicio).slice(0, 10) === String(r.previsao_fim).slice(0, 10)
                           ? `em ${dataBR(r.previsao_inicio)}` : `de ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}${r.quinzena_inicio ? ` · período apurado ${rotuloQuinzena(r)}` : ""}`
                       : <>
                           {r.quinzena_inicio && ` · ${rotuloQuinzena(r)}`}
                           {r.tipo === "avulsa" && ` · ${dataBR(r.previsao_inicio)} a ${dataBR(r.previsao_fim)}`}
                         </>}
-                    {r.encerramento && ` · encerra ${dataBR(r.encerramento)}`}
+                    {r.encerramento && !r.encerra_pedido && ` · encerra ${dataBR(r.encerramento)}`}
                     {r.turno ? ` · ${r.turno}` : ""}
                   </p>
                   {(r.funcoes || []).length > 0 && (
@@ -1087,7 +1131,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     {r.solicitante_nome}
                     {r.solicitante_fone ? ` · ${r.solicitante_fone}` : ""}
                     {r.solicitante_tipo === "mmg" && <span className="text-sky-700"> · da MMG</span>}
-                    {r.dias_antecedencia != null && ` · pedido com ${r.dias_antecedencia} ${
+                    {r.dias_antecedencia != null && !r.encerra_pedido && ` · pedido com ${r.dias_antecedencia} ${
                       r.dias_antecedencia === 1 ? "dia" : "dias"} de antecedência`}
                   </p>
                   {(r.atividades_nomes || r.atividades)?.length > 0 && (
@@ -1130,7 +1174,12 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     </p>
                   )}
   
-                  <div className={`mt-3 rounded-xl border px-3 py-2.5 ${
+                  {r.encerra_pedido && (
+                    <p className="mt-3 text-[11.5px] text-slate-500 leading-relaxed">
+                      O encerramento não pede assinatura da unidade. Para reabrir, basta registrar uma requisição nova.
+                    </p>
+                  )}
+                  {!r.encerra_pedido && <div className={`mt-3 rounded-xl border px-3 py-2.5 ${
                     r.gerente_usuario_id ? "bg-violet-50 border-violet-200" : "bg-amber-50 border-amber-200"}`}>
                     <p className={`text-[10.5px] uppercase tracking-wide font-semibold ${
                       r.gerente_usuario_id ? "text-violet-700" : "text-amber-700"}`}>
@@ -1144,7 +1193,7 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                     ) : (
                       <p className="text-[12px] text-amber-800 mt-0.5">Nenhum gerente vinculado a esta unidade. Configure em Acessos.</p>
                     )}
-                  </div>
+                  </div>}
   
                   {(r.assinaturas || []).length > 0 && (
                     <div className="mt-3 space-y-2">
@@ -1197,7 +1246,8 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
   
                 <div className="text-right shrink-0">
                   <span className={`text-[11px] px-2 py-1 rounded ${
-                    r.status === "aberta" ? "bg-amber-50 text-amber-700"
+                    r.encerra_pedido && r.status !== "cancelada" ? "bg-slate-800 text-white"
+                    : r.status === "aberta" ? "bg-amber-50 text-amber-700"
                     : r.status === "em_atendimento" ? "bg-sky-50 text-sky-700"
                     : r.status === "atendida" ? "bg-emerald-50 text-emerald-700"
                     : "bg-slate-100 text-slate-500"}`}>
@@ -1216,6 +1266,14 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
                 >
                   Histórico
                 </button>
+                {podeEditar && r.unidade_id && !r.encerra_pedido && !r.adicional && r.status !== "cancelada" && (
+                  <button
+                    onClick={() => abrirEncerramento(r)}
+                    className="px-3 py-1.5 rounded-lg text-[12px] border border-slate-300 text-slate-700 hover:border-slate-500"
+                  >
+                    Encerrar pedido da unidade
+                  </button>
+                )}
               </div>
   
               {podeEditar && r.status !== "atendida" && r.status !== "cancelada" && cancelando !== r.id && (
@@ -1340,6 +1398,99 @@ export function Requisicoes({ token, podeEditar, pedir, gravar, aoAbrirEscala })
             )}
 
             {erro && <p className="text-[12px] text-rose-600 mt-3">{erro}</p>}
+          </div>
+        </div>
+      )}
+
+      {encerrando && (
+        <div className="fixed inset-0 z-40 bg-slate-900/55 p-4 overflow-y-auto" onClick={fecharEncerramento}>
+          <div className="bg-white rounded-2xl max-w-lg mx-auto mt-10 p-5" onClick={(e) => e.stopPropagation()}>
+            <div className="flex items-start gap-3">
+              <div className="flex-1">
+                <p className="text-[11px] uppercase tracking-wide text-slate-500 font-semibold">Encerrar pedido da unidade</p>
+                <p className="text-[16px] font-semibold mt-1">{encerrando.unidade_codigo} · {encerrando.unidade_nome}</p>
+                <p className="text-[12px] text-slate-500 leading-relaxed mt-0.5">
+                  A requisição vale até a próxima. Encerrar registra que, a partir da data, a unidade não pede mais ninguém.
+                </p>
+              </div>
+              <button onClick={fecharEncerramento} className="text-slate-400 text-xl" aria-label="Fechar">×</button>
+            </div>
+
+            {encerradoOk ? (
+              <div className="mt-4">
+                <div className="bg-emerald-50 border border-emerald-200 rounded-xl p-3">
+                  <p className="text-[13px] font-semibold text-emerald-900">Pedido encerrado em {dataBR(encerradoOk.data)}</p>
+                  <p className="text-[11.5px] text-emerald-800 mt-1 leading-relaxed">
+                    {encerradoOk.concluidos > 0
+                      ? `${encerradoOk.concluidos} ${encerradoOk.concluidos === 1 ? "pedido em aberto foi concluído" : "pedidos em aberto foram concluídos"} junto. `
+                      : ""}
+                    O MMG+ passa a mostrar a unidade sem pedido na próxima leitura (de hora em hora).
+                  </p>
+                </div>
+                <button onClick={fecharEncerramento}
+                  className="w-full mt-3 bg-slate-900 text-white rounded-xl py-3 text-[13px] font-semibold">Fechar</button>
+              </div>
+            ) : (
+              <div className="mt-4 space-y-3">
+                {!previa && !erroEnc && <p className="text-[12px] text-slate-400">Conferindo a unidade…</p>}
+
+                {previa && previa.ja_encerrado && (
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3">
+                    <p className="text-[12.5px] font-semibold text-amber-900">O pedido desta unidade já está encerrado nessa data.</p>
+                    <p className="text-[11.5px] text-amber-800 mt-0.5">Para reabrir, registre uma requisição nova.</p>
+                  </div>
+                )}
+
+                {previa && !previa.ja_encerrado && (
+                  <div className="bg-slate-50 border border-slate-200 rounded-xl p-3 space-y-1.5">
+                    <p className="text-[10.5px] uppercase tracking-wide text-slate-500 font-semibold">O que vai acontecer</p>
+                    <p className="text-[12.5px] text-slate-800">
+                      {previa.pedido_que_vale
+                        ? <>Hoje vale o pedido de <b>{previa.pedido_que_vale.quantidade} {previa.pedido_que_vale.quantidade === 1 ? "pessoa" : "pessoas"}</b>, iniciado em {dataBR(previa.pedido_que_vale.previsao_inicio)}. Ele deixa de valer em {dataBR(dataEnc)}.</>
+                        : <>Não achei pedido valendo nessa data. O encerramento fica registrado mesmo assim.</>}
+                    </p>
+                    {previa.vivos.length > 0 && (
+                      <p className="text-[12px] text-slate-600">
+                        {previa.vivos.length} {previa.vivos.length === 1 ? "pedido em aberto desta unidade será marcado como concluído" : "pedidos em aberto desta unidade serão marcados como concluídos"}, para a unidade sair da próxima escala.
+                      </p>
+                    )}
+                    {previa.pedidos_futuros > 0 && (
+                      <p className="text-[12px] text-amber-800">
+                        Atenção: há {previa.pedidos_futuros} {previa.pedidos_futuros === 1 ? "pedido com início" : "pedidos com início"} depois dessa data. Quando {previa.pedidos_futuros === 1 ? "ele começar" : "eles começarem"}, a unidade volta a ter pedido.
+                      </p>
+                    )}
+                    <p className="text-[11.5px] text-slate-500">Nada é apagado. Não é pedida assinatura da unidade.</p>
+                  </div>
+                )}
+
+                <label className="block">
+                  <span className="text-[11.5px] text-slate-600">Encerrar a partir de</span>
+                  <input type="date" value={dataEnc}
+                    min={previa?.data_minima} max={previa?.data_maxima}
+                    onChange={(e) => { setPrevia(null); setErroEnc(""); setDataEnc(e.target.value); }}
+                    className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-[13px]" />
+                </label>
+
+                <label className="block">
+                  <span className="text-[11.5px] text-slate-600">Por que está encerrando?</span>
+                  <textarea value={motivoEnc} onChange={(e) => setMotivoEnc(e.target.value)} rows={2} maxLength={500}
+                    placeholder="Ex.: fim da safra na unidade; contrato encerrado"
+                    className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-[12.5px]" />
+                </label>
+
+                {erroEnc && <p className="text-[12px] text-rose-600">{erroEnc}</p>}
+
+                <div className="flex gap-2 flex-wrap">
+                  <button onClick={confirmarEncerramento}
+                    disabled={salvandoEnc || !previa || previa.ja_encerrado || !dataEnc || motivoEnc.trim().length < 5}
+                    className="flex-1 bg-slate-900 text-white rounded-xl py-3 text-[13px] font-semibold disabled:opacity-40">
+                    {salvandoEnc ? "Encerrando…" : "Confirmar encerramento"}
+                  </button>
+                  <button onClick={fecharEncerramento}
+                    className="px-4 rounded-xl border border-slate-200 text-[13px] text-slate-600">Voltar</button>
+                </div>
+              </div>
+            )}
           </div>
         </div>
       )}
