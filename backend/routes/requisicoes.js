@@ -1,5 +1,5 @@
 ﻿const express = require('express');
-const { consulta } = require('../db');
+const { consulta, pool } = require('../db');
 const { autenticar, autorizar } = require('../middlewares/auth');
 const { registrarEvento, ipReq, navegadorReq, atorReq } = require('../lib/auditoria');
 const { sqlQuadro, montarQuadro } = require('../lib/quadro');
@@ -407,6 +407,8 @@ router.get('/', autenticar, async (req, res, next) => {
              r.tipo, r.quinzena_numero, r.quinzena_inicio, r.quinzena_fim, r.corte,
              r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes,
              rq.adicional, rq.motivo_adicional, ${sqlQuadro('rq')},
+             rq.unidade_id,
+             coalesce((to_jsonb(rq)->>'encerra_pedido')::boolean, false) as encerra_pedido,
              coalesce((
                select json_agg(json_build_object(
                  'id', ea.id, 'numero', ea.numero, 'ano', ea.ano, 'status', ea.status,
@@ -502,6 +504,210 @@ router.get('/funcoes', autenticar, async (req, res, next) => {
 /* GET /requisicoes/motivos */
 router.get('/motivos', autenticar, async (req, res) => {
   res.json(Object.entries(MOTIVOS_CANCELAMENTO).map(([codigo, rotulo]) => ({ codigo, rotulo })));
+});
+
+/* ------------------------------------------------------------------
+ * 15/12/2026 — ENCERRAR O PEDIDO DA UNIDADE.
+ * No MMG+ a requisicao vale ate a proxima; quem encerra e uma
+ * requisicao de ZERO pessoas. Ninguem digita zero no formulario: o
+ * botao "Encerrar pedido da unidade" grava essa requisicao, com data,
+ * motivo e quem encerrou. Ela ja nasce concluida (status atendida),
+ * entao nao entra em escala nem na contagem de abertas, e nao pede
+ * assinatura da unidade. Os pedidos ainda vivos da unidade, iniciados
+ * ate a data, sao concluidos junto — senao continuariam puxando a
+ * unidade para a escala do rodizio. Nada e apagado; para reabrir,
+ * basta uma requisicao nova.
+ * ---------------------------------------------------------------- */
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const hojeSP = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Sao_Paulo' }).format(new Date());
+const maisDias = (texto, dias) => {
+  const d = new Date(texto + 'T12:00:00Z');
+  d.setUTCDate(d.getUTCDate() + dias);
+  return d.toISOString().slice(0, 10);
+};
+const dataValida = (t) => /^\d{4}-\d{2}-\d{2}$/.test(t) && !Number.isNaN(new Date(t + 'T12:00:00Z').getTime())
+  && new Date(t + 'T12:00:00Z').toISOString().slice(0, 10) === t;
+const brDeISO = (t) => `${t.slice(8, 10)}/${t.slice(5, 7)}/${t.slice(0, 4)}`;
+const DIAS_ENCERRAR_ATRAS = 60;
+const DIAS_ENCERRAR_FRENTE = 60;
+
+/* O que vale na unidade em uma data: o pedido mais recente ja iniciado,
+   nao cancelado e que nao seja reforco — a mesma regra do MMG+. */
+async function pedidoQueVale(executor, unidadeId, data) {
+  const { rows: [r] } = await executor.query(`
+    select r.id, r.quantidade, r.previsao_inicio, r.status,
+           coalesce((to_jsonb(r)->>'encerra_pedido')::boolean, false) as encerra_pedido
+      from requisicoes r
+     where r.unidade_id = $1 and r.status <> 'cancelada' and not coalesce(r.adicional, false)
+       and r.previsao_inicio <= $2::date
+     order by r.previsao_inicio desc, r.criado_em desc
+     limit 1
+  `, [unidadeId, data]);
+  return r || null;
+}
+
+/* GET /requisicoes/encerrar/previa?unidade_id=&data= — o que vai acontecer */
+router.get('/encerrar/previa', autenticar, autorizar('admin', 'gestor'), async (req, res, next) => {
+  try {
+    const unidadeId = String(req.query.unidade_id || '');
+    if (!UUID_RE.test(unidadeId)) return res.status(400).json({ error: 'Unidade invalida' });
+    const hoje = hojeSP();
+    const data = dataValida(String(req.query.data || '')) ? String(req.query.data) : hoje;
+
+    const { rows: [u] } = await consulta(
+      'select id, codigo, nome_completo from unidades where id = $1', [unidadeId]);
+    if (!u) return res.status(404).json({ error: 'Unidade nao encontrada' });
+
+    const vale = await pedidoQueVale(pool, unidadeId, data);
+    const { rows: vivos } = await consulta(`
+      select id, quantidade, previsao_inicio, previsao_fim, status
+        from requisicoes
+       where unidade_id = $1 and status in ('aberta', 'em_atendimento')
+         and previsao_inicio <= $2::date
+       order by previsao_inicio desc
+    `, [unidadeId, data]);
+    const { rows: [f] } = await consulta(`
+      select count(*)::int as n from requisicoes
+       where unidade_id = $1 and status <> 'cancelada' and previsao_inicio > $2::date
+    `, [unidadeId, data]);
+
+    res.json({
+      unidade: { id: u.id, codigo: u.codigo, nome: u.nome_completo },
+      hoje, data,
+      data_minima: maisDias(hoje, -DIAS_ENCERRAR_ATRAS),
+      data_maxima: maisDias(hoje, DIAS_ENCERRAR_FRENTE),
+      ja_encerrado: !!(vale && vale.encerra_pedido),
+      pedido_que_vale: vale && !vale.encerra_pedido
+        ? { id: vale.id, quantidade: vale.quantidade, previsao_inicio: soData(vale.previsao_inicio), status: vale.status }
+        : null,
+      vivos: vivos.map((v) => ({
+        id: v.id, quantidade: v.quantidade, status: v.status,
+        previsao_inicio: soData(v.previsao_inicio),
+        previsao_fim: v.previsao_fim ? soData(v.previsao_fim) : null,
+      })),
+      pedidos_futuros: f.n,
+    });
+  } catch (e) { next(e); }
+});
+
+/* POST /requisicoes/encerrar — corpo: { unidade_id, data, motivo } */
+router.post('/encerrar', autenticar, autorizar('admin', 'gestor'), async (req, res, next) => {
+  const b = req.body || {};
+  const unidadeId = String(b.unidade_id || '');
+  if (!UUID_RE.test(unidadeId)) return res.status(400).json({ error: 'Unidade invalida' });
+
+  const hoje = hojeSP();
+  const data = b.data ? String(b.data).slice(0, 10) : hoje;
+  if (!dataValida(data)) return res.status(400).json({ error: 'Data de encerramento invalida' });
+  if (data < maisDias(hoje, -DIAS_ENCERRAR_ATRAS)) {
+    return res.status(400).json({ error: `A data de encerramento nao pode ser anterior a ${DIAS_ENCERRAR_ATRAS} dias` });
+  }
+  if (data > maisDias(hoje, DIAS_ENCERRAR_FRENTE)) {
+    return res.status(400).json({ error: `A data de encerramento nao pode passar de ${DIAS_ENCERRAR_FRENTE} dias a frente` });
+  }
+
+  const motivo = String(b.motivo || '').trim().slice(0, 500);
+  if (motivo.length < 5) return res.status(400).json({ error: 'Escreva em poucas palavras por que o pedido esta sendo encerrado' });
+
+  const quem = req.usuario.nome || req.usuario.usuario || 'MMG';
+  const nota = `Pedido da unidade encerrado em ${brDeISO(data)} — ${motivo}`;
+
+  let cliente;
+  try {
+    cliente = await pool.connect();
+    await cliente.query('begin');
+
+    const { rows: [u] } = await cliente.query(
+      'select id, sindicato_id, codigo, nome_completo from unidades where id = $1 for update', [unidadeId]);
+    if (!u) { await cliente.query('rollback'); return res.status(404).json({ error: 'Unidade nao encontrada' }); }
+
+    const vale = await pedidoQueVale(cliente, unidadeId, data);
+    if (vale && vale.encerra_pedido) {
+      await cliente.query('rollback');
+      return res.status(409).json({ error: 'O pedido desta unidade ja esta encerrado nessa data.' });
+    }
+
+    const { rows: [r] } = await cliente.query(`
+      insert into requisicoes
+        (sindicato_id, unidade_id, quantidade, previsao_inicio, previsao_fim,
+         atividades, observacoes, solicitante_nome, solicitante_tipo,
+         ip, navegador, tipo, adicional, encerra_pedido,
+         status, atendida_em, atendida_por, atendida_obs)
+      values ($1, $2, 0, $3, $3, $4, $5, $6, 'mmg', $7, $8, 'avulsa', false, true,
+              'atendida', now(), $6, $9)
+      returning id
+    `, [u.sindicato_id, unidadeId, data, [], motivo, quem,
+        ipReq(req), navegadorReq(req), nota]);
+
+    /* o banco pode recalcular colunas ao inserir; garante o zero e o status */
+    await cliente.query(
+      "update requisicoes set quantidade = 0, status = 'atendida' where id = $1 and (quantidade <> 0 or status <> 'atendida')",
+      [r.id]);
+
+    const { rows: concluidos } = await cliente.query(`
+      update requisicoes set
+        status       = 'atendida',
+        atendida_em  = now(),
+        atendida_por = $3,
+        atendida_obs = case when coalesce(atendida_obs, '') = '' then $4 else atendida_obs || ' · ' || $4 end
+       where unidade_id = $1 and id <> $5
+         and status in ('aberta', 'em_atendimento')
+         and previsao_inicio <= $2::date
+      returning id
+    `, [unidadeId, data, quem, `Concluído junto com o encerramento do pedido da unidade em ${brDeISO(data)}`, r.id]);
+
+    await cliente.query('commit');
+
+    await registrarEvento({
+      tipo: 'requisicao_encerrada',
+      titulo: 'Pedido da unidade encerrado',
+      descricao: nota,
+      ator: atorReq(req),
+      atorUsuarioId: req.usuario.id || null,
+      requisicaoId: r.id,
+      entidadeTipo: 'requisicao',
+      entidadeId: r.id,
+      unidadeId,
+      ip: ipReq(req),
+      navegador: navegadorReq(req),
+      dados: { data, pedido_anterior: vale ? vale.id : null, concluidos: concluidos.map((c) => c.id) },
+      chaveUnica: `requisicao_encerrada:${r.id}`,
+    });
+    for (const c of concluidos) {
+      await registrarEvento({
+        tipo: 'requisicao_concluida',
+        titulo: 'Requisição concluída',
+        descricao: `Concluída junto com o encerramento do pedido da unidade em ${brDeISO(data)}`,
+        ator: atorReq(req),
+        atorUsuarioId: req.usuario.id || null,
+        requisicaoId: c.id,
+        entidadeTipo: 'requisicao',
+        entidadeId: c.id,
+        unidadeId,
+        ip: ipReq(req),
+        navegador: navegadorReq(req),
+        dados: { status: 'atendida', encerramento: r.id },
+      });
+    }
+
+    res.status(201).json({
+      id: r.id, protocolo: protocolo(r.id), data,
+      unidade: { id: u.id, codigo: u.codigo, nome: u.nome_completo },
+      concluidos: concluidos.length,
+    });
+  } catch (e) {
+    if (cliente) { try { await cliente.query('rollback'); } catch (_) { /* ja caiu */ } }
+    /* 42703 = coluna encerra_pedido ainda nao existe; 23514 = o banco ainda recusa quantidade zero */
+    if (e?.code === '42703' || e?.code === '23514') {
+      return res.status(409).json({
+        error: 'O banco ainda nao aceita encerramento. Rode o SQL 33_encerrar_pedido.sql no Supabase do MMG Sindicatos.',
+        detalhe: e.message,
+      });
+    }
+    next(e);
+  } finally {
+    if (cliente) cliente.release();
+  }
 });
 
 /* PATCH /requisicoes/:id — muda o status (cancelar exige motivo da lista) */
@@ -614,10 +820,22 @@ router.get('/integracao/vigentes', async (req, res, next) => {
              r.atividades, r.observacoes, r.status, r.urgente,
              r.solicitante_nome, r.solicitante_tipo, r.criado_em, r.atendida_em,
              r.tipo, r.quinzena_numero, r.quinzena_inicio, r.quinzena_fim,
-             r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes
+             r.encerramento, r.fora_do_prazo, r.aditivo, r.funcoes,
+             coalesce(rq.adicional, false) as adicional,
+             coalesce((to_jsonb(rq)->>'encerra_pedido')::boolean, false) as encerra_pedido
         from v_requisicoes r
+        join requisicoes rq on rq.id = r.id
        where r.status <> 'cancelada'
-         and r.previsao_inicio >= current_date - 180
+         and (r.previsao_inicio >= current_date - 180
+              /* 15/12/2026 — no MMG+ a requisicao vale ate a proxima, sem prazo:
+                 o pedido que vale hoje em cada unidade vai junto mesmo quando
+                 comecou ha mais de 180 dias. */
+              or r.id in (
+                select distinct on (x.unidade_id) x.id
+                  from requisicoes x
+                 where x.status <> 'cancelada' and not coalesce(x.adicional, false)
+                   and x.previsao_inicio <= current_date
+                 order by x.unidade_id, x.previsao_inicio desc, x.criado_em desc))
        order by r.unidade_codigo, r.previsao_inicio desc
     `);
     res.json({ gerado_em: new Date().toISOString(), total: rows.length, requisicoes: rows });
