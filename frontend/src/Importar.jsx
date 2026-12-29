@@ -25,7 +25,7 @@ const Linha = ({ rotulo, valor, cor = "text-slate-900" }) => (
   </div>
 );
 
-export default function Importar({ token }) {
+export default function Importar({ token, aoImportar }) {
   const [arquivo, setArquivo] = useState(null);
   const [conteudo, setConteudo] = useState("");
   const [conferencia, setConferencia] = useState(null);
@@ -63,6 +63,8 @@ export default function Importar({ token }) {
         conteudo, arquivo_nome: arquivo?.name,
       }));
       setConferencia(null);
+      /* a janela e os números do menu mudam com o Ponto novo: recarrega o painel na hora */
+      if (aoImportar) aoImportar();
     } catch (e) { setErro(e.message); } finally { setOcupado(false); }
   }
 

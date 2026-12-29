@@ -2705,7 +2705,7 @@ function Painel({ token, sair }) {
           </>
         )}
 
-        {aba === "importar" && podeEditar && <Importar token={token} />}
+        {aba === "importar" && podeEditar && <Importar token={token} aoImportar={carregar} />}
         {aba === "usuarios" && podeEditar && <Usuarios token={token} />}
         {aba === "atividades" && <Atividades token={token} pedir={pedir} />}
         {aba === "validacoes" && <Validacoes token={token} pedir={pedir} />}
