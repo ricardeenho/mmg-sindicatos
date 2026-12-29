@@ -168,8 +168,9 @@ export default function Importar({ token }) {
                   <td className="px-3 py-2 font-medium">{h.competencia}</td>
                   <td className="px-3 py-2 text-slate-500">{h.arquivo_nome}</td>
                   <td className="px-3 py-2 text-slate-500">
-                    {new Date(h.periodo_inicio).toLocaleDateString("pt-BR")} a{" "}
-                    {new Date(h.periodo_fim).toLocaleDateString("pt-BR")}
+                    {/* a data vem em UTC; convertida para o horário daqui, mostrava o dia anterior */}
+                    {String(h.periodo_inicio).slice(0, 10).split("-").reverse().join("/")} a{" "}
+                    {String(h.periodo_fim).slice(0, 10).split("-").reverse().join("/")}
                   </td>
                   <td className="px-3 py-2 text-right tabular-nums">{h.linhas_gravadas} gravadas</td>
                   <td className="px-3 py-2 text-right tabular-nums text-slate-400">
